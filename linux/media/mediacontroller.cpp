@@ -7,6 +7,7 @@
 #include <QDebug>
 #include <QProcess>
 #include <QThread>
+#include <QTimer>
 #include <QRegularExpression>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
@@ -208,9 +209,17 @@ bool MediaController::restartWirePlumber() {
   }
 }
 
-void MediaController::activateA2dpProfile() {
-  if (connectedDeviceMacAddress.isEmpty() || m_deviceOutputName.isEmpty()) {
-    LOG_WARN("Connected device MAC address or output name is empty, cannot activate A2DP profile");
+void MediaController::activateA2dpProfile(bool forceReset) {
+  if (connectedDeviceMacAddress.isEmpty()) {
+    LOG_WARN("Connected device MAC address is empty, cannot activate A2DP profile");
+    return;
+  }
+
+  if (m_deviceOutputName.isEmpty()) {
+    m_deviceOutputName = getAudioDeviceName();
+  }
+  if (m_deviceOutputName.isEmpty()) {
+    LOG_WARN("Output device name is empty, cannot activate A2DP profile");
     return;
   }
 
@@ -234,16 +243,47 @@ void MediaController::activateA2dpProfile() {
     return;
   }
 
-  LOG_INFO("Activating A2DP profile for AirPods: " << preferredProfile);
-  if (!m_pulseAudio->setCardProfile(m_deviceOutputName, preferredProfile)) {
-    LOG_ERROR("Failed to activate A2DP profile: " << preferredProfile);
+  auto applyProfileAndSetDefault = [this, preferredProfile]() {
+    LOG_INFO("Activating A2DP profile for AirPods: " << preferredProfile);
+    if (!m_pulseAudio->setCardProfile(m_deviceOutputName, preferredProfile)) {
+      LOG_ERROR("Failed to activate A2DP profile: " << preferredProfile);
+      return;
+    }
+    LOG_INFO("A2DP profile activated successfully");
+
+    // Ensure AirPods sink becomes the active default output after WirePlumber creates it
+    QTimer::singleShot(250, this, [this]() {
+      QString sinkName = m_pulseAudio->getSinkNameForDevice(connectedDeviceMacAddress);
+      if (!sinkName.isEmpty()) {
+        m_pulseAudio->setDefaultSink(sinkName);
+        LOG_INFO("Set default audio sink to AirPods: " << sinkName);
+      }
+    });
+  };
+
+  if (forceReset) {
+    QString currentProfile = m_pulseAudio->getActiveCardProfile(m_deviceOutputName);
+    if (currentProfile.startsWith("a2dp")) {
+      LOG_INFO("Resetting active A2DP profile via off -> " << preferredProfile << " to cleanly re-acquire BlueZ transport");
+      m_pulseAudio->setCardProfile(m_deviceOutputName, "off");
+      QTimer::singleShot(150, this, applyProfileAndSetDefault);
+      return;
+    }
   }
-  LOG_INFO("A2DP profile activated successfully");
+
+  applyProfileAndSetDefault();
 }
 
 void MediaController::removeAudioOutputDevice() {
-  if (connectedDeviceMacAddress.isEmpty() || m_deviceOutputName.isEmpty()) {
-    LOG_WARN("Connected device MAC address or output name is empty, cannot remove audio output device");
+  if (connectedDeviceMacAddress.isEmpty()) {
+    LOG_WARN("Connected device MAC address is empty, cannot remove audio output device");
+    return;
+  }
+  if (m_deviceOutputName.isEmpty()) {
+    m_deviceOutputName = getAudioDeviceName();
+  }
+  if (m_deviceOutputName.isEmpty()) {
+    LOG_WARN("Output device name is empty, cannot remove audio output device");
     return;
   }
   

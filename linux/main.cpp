@@ -16,6 +16,8 @@
 #include <QLibraryInfo>
 #include <QDir>
 #include <QStandardPaths>
+#include <QQueue>
+#include <QPair>
 
 #include "airpods_packets.h"
 #include "logger.h"
@@ -61,10 +63,17 @@ public:
         , m_deviceInfo(new DeviceInfo(this)), m_bleManager(new BleManager(this))
         , m_systemSleepMonitor(new SystemSleepMonitor(this))
         , m_smartRouting(new SmartRoutingController(this))
+        , m_txTimer(new QTimer(this))
         , m_vendorIdSpoofed(SmartRoutingController::isVendorIdSpoofed())
     {
         QLoggingCategory::setFilterRules(QString("librepods.debug=%1").arg(debugMode ? "true" : "false"));
         LOG_INFO("Initializing LibrePods");
+
+        // Pace outgoing L2CAP writes so QBluetoothSocket does not coalesce multiple AACP packets
+        // into a single L2CAP frame.
+        m_txTimer->setSingleShot(true);
+        m_txTimer->setInterval(45);
+        connect(m_txTimer, &QTimer::timeout, this, &AirPodsTrayApp::flushNextPacket);
 
         // Initialize tray icon and connect signals
         trayManager = new TrayIconManager(this);
@@ -112,15 +121,12 @@ public:
                 });
         connect(m_smartRouting, &SmartRoutingController::activateAudioRequested,
                 this, [this]() {
-                    mediaController->activateA2dpProfile();
+                    mediaController->activateA2dpProfile(/*forceReset=*/true);
                 });
         connect(m_smartRouting, &SmartRoutingController::showNotificationRequested,
                 trayManager, &TrayIconManager::showNotification);
         connect(m_smartRouting, &SmartRoutingController::stateChanged,
                 this, &AirPodsTrayApp::smartRoutingStateChanged);
-
-        monitor->checkAlreadyConnectedDevices();
-        LOG_INFO("AirPodsTrayApp initialized");
 
         QBluetoothLocalDevice localDevice;
         QString localAdapterMac = localDevice.isValid() ? localDevice.address().toString().toUpper() : QString();
@@ -132,6 +138,9 @@ public:
         } else {
             LOG_WARN("Could not determine local Bluetooth adapter MAC; SmartRouting peer registration may be limited");
         }
+
+        monitor->checkAlreadyConnectedDevices();
+        LOG_INFO("AirPodsTrayApp initialized");
 
         const QList<QBluetoothAddress> connectedDevices = localDevice.connectedDevices();
         for (const QBluetoothAddress &address : connectedDevices) {
@@ -457,14 +466,42 @@ public slots:
     {
         if (socket && socket->isOpen())
         {
-            socket->write(packet);
-            LOG_DEBUG(logMessage << packet.toHex());
+            if (m_txQueue.isEmpty() && !m_txTimer->isActive())
+            {
+                socket->write(packet);
+                LOG_DEBUG(logMessage << packet.toHex());
+                m_txTimer->start();
+            }
+            else
+            {
+                m_txQueue.enqueue({packet, logMessage});
+            }
             return true;
         }
         else
         {
             LOG_ERROR("Socket is not open, cannot write packet");
             return false;
+        }
+    }
+
+    void flushNextPacket()
+    {
+        if (m_txQueue.isEmpty())
+            return;
+
+        if (!socket || !socket->isOpen())
+        {
+            m_txQueue.clear();
+            return;
+        }
+
+        const auto next = m_txQueue.dequeue();
+        socket->write(next.first);
+        LOG_DEBUG(next.second << next.first.toHex());
+        if (!m_txQueue.isEmpty())
+        {
+            m_txTimer->start();
         }
     }
 
@@ -560,6 +597,13 @@ private slots:
 
     void bluezDeviceConnected(const QString &address, const QString &name)
     {
+        if (!address.isEmpty())
+        {
+            QString formattedAddress = address;
+            formattedAddress = formattedAddress.replace(":", "_");
+            mediaController->setConnectedDeviceMacAddress(formattedAddress);
+        }
+
         QBluetoothDeviceInfo device(QBluetoothAddress(address), name, 0);
         connectToDevice(device);
 
@@ -583,6 +627,9 @@ private slots:
     void onDeviceDisconnected(const QBluetoothAddress &address)
     {
         LOG_INFO("Device disconnected: " << address.toString());
+        m_txTimer->stop();
+        m_txQueue.clear();
+        m_notificationsRequested = false;
         if (socket)
         {
             LOG_WARN("Socket is still open, closing it");
@@ -700,11 +747,16 @@ private slots:
         // Connection handler
         auto handleConnection = [this, localSocket]()
         {
+            m_notificationsRequested = false;
             connect(localSocket, &QBluetoothSocket::readyRead, this, [this, localSocket]()
                     {
             QByteArray data = localSocket->readAll();
-            QMetaObject::invokeMethod(this, "parseData", Qt::QueuedConnection, Q_ARG(QByteArray, data));
-            QMetaObject::invokeMethod(this, "relayPacketToPhone", Qt::QueuedConnection, Q_ARG(QByteArray, data)); });
+            const QList<QByteArray> packets = AirPodsPackets::Parse::splitAacpPackets(data);
+            for (const QByteArray &pkt : packets)
+            {
+                QMetaObject::invokeMethod(this, "parseData", Qt::QueuedConnection, Q_ARG(QByteArray, pkt));
+                QMetaObject::invokeMethod(this, "relayPacketToPhone", Qt::QueuedConnection, Q_ARG(QByteArray, pkt));
+            } });
             sendHandshake();
         };
 
@@ -734,6 +786,7 @@ private slots:
 
         localSocket->connectToService(device.address(), QBluetoothUuid("74ec2172-0bad-4d01-8f77-997b2be0722a"));
         m_deviceInfo->setBluetoothAddress(device.address().toString());
+        mediaController->setConnectedDeviceMacAddress(device.address().toString().replace(":", "_"));
         notifyAndroidDevice();
     }
 
@@ -744,17 +797,18 @@ private slots:
         if (data.startsWith(AirPodsPackets::Parse::HANDSHAKE_ACK))
         {
             writePacketToSocket(AirPodsPackets::Connection::SET_SPECIFIC_FEATURES, "Set specific features packet written: ");
+            // Fallback in case this AirPods model/firmware does not emit FEATURES_ACK (0x2B)
+            QTimer::singleShot(600, this, [this]() {
+                if (areAirpodsConnected() && !m_notificationsRequested) {
+                    requestNotificationsAndCapabilities();
+                }
+            });
         }
         else if (data.startsWith(AirPodsPackets::Parse::FEATURES_ACK))
         {
-            writePacketToSocket(AirPodsPackets::Connection::REQUEST_NOTIFICATIONS, "Request notifications packet written: ");
-            writePacketToSocket(AirPodsPackets::Connection::HOST_CAPABILITIES, "Host capabilities packet written: ");
-
-            QTimer::singleShot(2000, this, [this]() {
-                if (m_deviceInfo->batteryStatus().isEmpty()) {
-                    writePacketToSocket(AirPodsPackets::Connection::REQUEST_NOTIFICATIONS, "Request notifications packet written: ");
-                }
-            });
+            if (!m_notificationsRequested) {
+                requestNotificationsAndCapabilities();
+            }
         }
         // Apple Multi-Device / Smart Routing packets (OwnsConnection, ConnectedDevices, AudioSource, SmartRoutingResp)
         else if (m_smartRouting->handlePacket(data))
@@ -846,6 +900,19 @@ private slots:
         }
     }
 
+    void requestNotificationsAndCapabilities()
+    {
+        m_notificationsRequested = true;
+        writePacketToSocket(AirPodsPackets::Connection::REQUEST_NOTIFICATIONS, "Request notifications packet written: ");
+        writePacketToSocket(AirPodsPackets::Connection::HOST_CAPABILITIES, "Host capabilities packet written: ");
+
+        QTimer::singleShot(2000, this, [this]() {
+            if (areAirpodsConnected() && m_deviceInfo->batteryStatus().isEmpty()) {
+                writePacketToSocket(AirPodsPackets::Connection::REQUEST_NOTIFICATIONS, "Request notifications packet written: ");
+            }
+        });
+    }
+
     void connectToPhone() {
         if (!CrossDevice.isEnabled) {
             return;
@@ -855,13 +922,14 @@ private slots:
             LOG_INFO("Already connected to the phone");
             return;
         }
-        QBluetoothAddress phoneAddress("00:00:00:00:00:00"); // Default address, will be overwritten if PHONE_MAC_ADDRESS is set
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-
-        if (!env.value("PHONE_MAC_ADDRESS").isEmpty())
+        const QString phoneMacEnv = env.value("PHONE_MAC_ADDRESS").trimmed();
+        if (phoneMacEnv.isEmpty() || phoneMacEnv == QStringLiteral("00:00:00:00:00:00"))
         {
-            phoneAddress = QBluetoothAddress(env.value("PHONE_MAC_ADDRESS"));
+            LOG_DEBUG("No PHONE_MAC_ADDRESS configured, skipping Android phone socket connection");
+            return;
         }
+        QBluetoothAddress phoneAddress(phoneMacEnv);
         phoneSocket = new QBluetoothSocket(QBluetoothServiceInfo::L2capProtocol);
         connect(phoneSocket, &QBluetoothSocket::connected, this, [this]() {
             LOG_INFO("Connected to phone");
@@ -1083,6 +1151,9 @@ private:
     BleManager *m_bleManager;
     SystemSleepMonitor *m_systemSleepMonitor = nullptr;
     SmartRoutingController *m_smartRouting = nullptr;
+    QTimer *m_txTimer = nullptr;
+    QQueue<QPair<QByteArray, QString>> m_txQueue;
+    bool m_notificationsRequested = false;
     bool m_vendorIdSpoofed = false;
     QString m_phoneMacStatus;
 };

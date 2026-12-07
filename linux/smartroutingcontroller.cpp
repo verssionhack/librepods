@@ -9,12 +9,25 @@
 using namespace AirPodsPackets::SmartRouting;
 
 SmartRoutingController::SmartRoutingController(QObject *parent)
-    : QObject(parent), m_ownershipCooldownTimer(new QTimer(this))
+    : QObject(parent)
+    , m_ownershipCooldownTimer(new QTimer(this))
+    , m_activateAudioTimer(new QTimer(this))
 {
     m_ownershipCooldownTimer->setSingleShot(true);
     m_ownershipCooldownTimer->setInterval(3000);
     connect(m_ownershipCooldownTimer, &QTimer::timeout, this, [this]() {
         m_recentlyLostOwnership = false;
+    });
+
+    // Wait briefly after sending AACP hijack packets so AirPods/iOS release A2DP
+    // before WirePlumber attempts to Acquire the BlueZ audio transport.
+    m_activateAudioTimer->setSingleShot(true);
+    m_activateAudioTimer->setInterval(450);
+    connect(m_activateAudioTimer, &QTimer::timeout, this, [this]() {
+        if (m_ownsConnection)
+        {
+            emit activateAudioRequested();
+        }
     });
 }
 
@@ -158,6 +171,7 @@ void SmartRoutingController::handleOwnsConnection(bool owns)
 
     if (!owns && m_enabled)
     {
+        m_activateAudioTimer->stop();
         if (previouslyOwned)
         {
             LOG_INFO("Lost connection ownership to another device; pausing media and releasing A2DP");
@@ -244,6 +258,7 @@ void SmartRoutingController::handleAudioSource(const AudioSource &source)
     {
         const QString peerName = deviceLabelForMac(source.mac);
         LOG_INFO("Remote device " << peerName << " (" << source.mac << ") became active audio source; yielding ownership");
+        m_activateAudioTimer->stop();
         m_ownsConnection = false;
         m_hasOwnershipState = true;
         startOwnershipLossCooldown();
@@ -283,6 +298,7 @@ void SmartRoutingController::handleSmartRoutingResponse(const SmartRoutingRespon
         {
             m_disconnectedBecauseReversed = true;
         }
+        m_activateAudioTimer->stop();
         m_ownsConnection = false;
         m_hasOwnershipState = true;
         startOwnershipLossCooldown();
@@ -348,8 +364,8 @@ bool SmartRoutingController::requestTakeOver(bool manual, bool reverse, bool bud
     emit sendPacketRequested(
         AirPodsPackets::OwnsConnection::OWN,
         QStringLiteral("OwnsConnection acquire packet written: "));
-    emit activateAudioRequested();
 
+    const bool hasPeers = hasOtherConnectedDevices();
     for (const auto &dev : m_connectedDevices)
     {
         if (!m_localMac.isEmpty() && dev.mac == m_localMac)
@@ -380,11 +396,17 @@ bool SmartRoutingController::requestTakeOver(bool manual, bool reverse, bool bud
         }
     }
 
-    if (hasOtherConnectedDevices())
+    if (hasPeers)
     {
+        // Delay A2DP activation slightly so paced hijack packets are processed by AirPods & peer first.
+        m_activateAudioTimer->start();
         emit showNotificationRequested(
             tr("Audio Connected"),
             tr("AirPods switched to this PC"));
+    }
+    else
+    {
+        emit activateAudioRequested();
     }
 
     emit stateChanged();
@@ -394,6 +416,7 @@ bool SmartRoutingController::requestTakeOver(bool manual, bool reverse, bool bud
 void SmartRoutingController::reset()
 {
     m_ownershipCooldownTimer->stop();
+    m_activateAudioTimer->stop();
     m_ownsConnection = false;
     m_hasOwnershipState = false;
     m_recentlyLostOwnership = false;

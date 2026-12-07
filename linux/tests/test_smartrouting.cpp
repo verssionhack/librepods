@@ -1,8 +1,10 @@
 #include <QCoreApplication>
+#include <QEventLoop>
 #include <QList>
 #include <QPair>
 #include <QTemporaryFile>
 #include <QTextStream>
+#include <QTimer>
 #include <iostream>
 
 #include "airpods_packets.h"
@@ -132,6 +134,19 @@ static int testPacketBuildersAndParsers()
     CHECK(parsedResp->setOwnershipToFalse, "Response should detect SetOwnershipToFalse");
     CHECK(!parsedResp->reverseBannerTapped, "Response should not mark reverseBannerTapped");
 
+    // 6. splitAacpPackets splits concatenated incoming L2CAP frames cleanly
+    const QByteArray combined = OwnsConnection::OWN + connectedPkt + audioSourcePkt;
+    const QList<QByteArray> split = Parse::splitAacpPackets(combined);
+    CHECK(split.size() == 3, "splitAacpPackets should split 3 concatenated packets");
+    CHECK(split.at(0) == OwnsConnection::OWN, "split packet 0 mismatch");
+    CHECK(split.at(1) == connectedPkt, "split packet 1 mismatch");
+    CHECK(split.at(2) == audioSourcePkt, "split packet 2 mismatch");
+
+    const QByteArray ackAndData = Parse::HANDSHAKE_ACK + QByteArray::fromHex("0000") + OwnsConnection::RELEASE;
+    const QList<QByteArray> splitAck = Parse::splitAacpPackets(ackAndData);
+    CHECK(splitAck.size() == 2, "splitAacpPackets should split HANDSHAKE_ACK + data packet");
+    CHECK(splitAck.at(1) == OwnsConnection::RELEASE, "split packet after ack mismatch");
+
     return 0;
 }
 
@@ -187,12 +202,19 @@ static int testStateMachineFlows()
           "Auto takeover should respect ownership-loss cooldown");
 
     // Step 4: Manual takeover bypasses cooldown and sends OWNS=1 + MediaInfo + ShowUI + Hijack
+    // before delayed A2DP activation fires
     CHECK(ctrl.requestTakeOver(/*manual=*/true, /*reverse=*/false, /*budsInEar=*/true),
           "Manual takeover should succeed");
     CHECK(ctrl.ownsConnection(), "Should now own connection");
-    CHECK(activateCount == 1, "Should request A2DP activation");
+    CHECK(activateCount == 0, "A2DP activation should wait for hijack packets when peers exist");
     CHECK(sentPackets.size() == 4, "Manual takeover should send OWNS=1, MediaInfo, ShowUI, Hijack");
     CHECK(sentPackets.at(0) == OwnsConnection::OWN, "First packet should be OWNS=1");
+
+    // Wait for delayed A2DP activation timer (450ms)
+    QEventLoop loop;
+    QTimer::singleShot(550, &loop, &QEventLoop::quit);
+    loop.exec();
+    CHECK(activateCount == 1, "Delayed A2DP activation should fire after takeover packets");
     sentPackets.clear();
 
     // Step 5: iPhone taps Reverse Banner -> Linux sets disconnectedBecauseReversed

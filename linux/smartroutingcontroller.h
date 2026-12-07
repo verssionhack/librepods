@@ -75,4 +75,5 @@ private:
     QList<AirPodsPackets::SmartRouting::ConnectedDevice> m_connectedDevices;
     std::optional<AirPodsPackets::SmartRouting::AudioSource> m_audioSource;
     QTimer *m_ownershipCooldownTimer = nullptr;
+    QTimer *m_activateAudioTimer = nullptr;
 };

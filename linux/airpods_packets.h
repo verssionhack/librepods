@@ -153,8 +153,8 @@ namespace AirPodsPackets
     namespace Connection
     {
         static const QByteArray HANDSHAKE = QByteArray::fromHex("00000400010002000000000000000000");
-        static const QByteArray SET_SPECIFIC_FEATURES = QByteArray::fromHex("040004004d00d700000000000000");
-        static const QByteArray REQUEST_NOTIFICATIONS = QByteArray::fromHex("040004000f00ffffffffff");
+        static const QByteArray SET_SPECIFIC_FEATURES = QByteArray::fromHex("040004004d00ff00000000000000");
+        static const QByteArray REQUEST_NOTIFICATIONS = QByteArray::fromHex("040004000f00ffffffff");
         static const QByteArray HOST_CAPABILITIES = QByteArray::fromHex("04000400290000ffffffffffffff");
         static const QByteArray AIRPODS_DISCONNECTED = QByteArray::fromHex("00010000");
     }
@@ -648,11 +648,57 @@ namespace AirPodsPackets
     // Parsing Headers
     namespace Parse
     {
+        static const QByteArray DATA_HEADER = QByteArray::fromHex("04000400");
         static const QByteArray EAR_DETECTION = QByteArray::fromHex("040004000600");
         static const QByteArray BATTERY_STATUS = QByteArray::fromHex("040004000400");
         static const QByteArray METADATA = QByteArray::fromHex("040004001d");
         static const QByteArray HANDSHAKE_ACK = QByteArray::fromHex("01000400");
         static const QByteArray FEATURES_ACK = QByteArray::fromHex("040004002b00"); // Note: Only tested with airpods pro 2
+
+        // Splits concatenated AACP packets returned from a single QBluetoothSocket::readAll()
+        inline QList<QByteArray> splitAacpPackets(const QByteArray &data)
+        {
+            QList<QByteArray> packets;
+            if (data.isEmpty())
+                return packets;
+
+            QList<int> boundaries;
+            int pos = 0;
+            while (pos + 4 <= data.size())
+            {
+                const bool isDataHdr = (data.at(pos) == 0x04 && data.at(pos + 1) == 0x00 &&
+                                        data.at(pos + 2) == 0x04 && data.at(pos + 3) == 0x00);
+                const bool isAckHdr = (data.at(pos) == 0x01 && data.at(pos + 1) == 0x00 &&
+                                       data.at(pos + 2) == 0x04 && data.at(pos + 3) == 0x00);
+                if (isDataHdr || isAckHdr)
+                {
+                    boundaries.append(pos);
+                    pos += 4;
+                }
+                else
+                {
+                    ++pos;
+                }
+            }
+
+            if (boundaries.size() <= 1)
+            {
+                packets.append(data);
+                return packets;
+            }
+
+            if (boundaries.first() > 0)
+            {
+                packets.append(data.left(boundaries.first()));
+            }
+            for (int i = 0; i < boundaries.size(); ++i)
+            {
+                const int start = boundaries.at(i);
+                const int end = (i + 1 < boundaries.size()) ? boundaries.at(i + 1) : data.size();
+                packets.append(data.mid(start, end - start));
+            }
+            return packets;
+        }
     }
 }
 

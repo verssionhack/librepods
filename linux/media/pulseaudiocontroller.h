@@ -15,9 +15,12 @@ public:
 
     bool initialize();
     QString getDefaultSink();
+    bool setDefaultSink(const QString &sinkName);
+    QString getSinkNameForDevice(const QString &macAddress);
     int getSinkVolume(const QString &sinkName);
     bool setSinkVolume(const QString &sinkName, int volumePercent);
     bool setCardProfile(const QString &cardName, const QString &profileName);
+    QString getActiveCardProfile(const QString &cardName);
     QString getCardNameForDevice(const QString &macAddress);
     bool isProfileAvailable(const QString &cardName, const QString &profileName);
 

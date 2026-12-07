@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QDBusInterface>
 #include <QDBusServiceWatcher>
+#include <QTimer>
 
 class PlayerStatusWatcher : public QObject {
     Q_OBJECT
@@ -16,10 +17,13 @@ signals:
 private slots:
     void onPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &);
     void onServiceOwnerChanged(const QString &name, const QString &oldOwner, const QString &newOwner);
+    void pollPlaybackStatus();
 
 private:
     void updateStatus();
     QString m_playerService;
     QDBusInterface *m_iface;
     QDBusServiceWatcher *m_serviceWatcher;
+    QTimer *m_pollTimer;
+    bool m_wasPlaying = false;
 };

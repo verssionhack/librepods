@@ -110,6 +110,70 @@ QString PulseAudioController::getDefaultSink()
     return data.sinkName;
 }
 
+bool PulseAudioController::setDefaultSink(const QString &sinkName)
+{
+    if (!m_initialized || sinkName.isEmpty()) return false;
+
+    pa_threaded_mainloop_lock(m_mainloop);
+
+    auto successCallback = [](pa_context *c, int success, void *userdata) {
+        Q_UNUSED(c);
+        Q_UNUSED(success);
+        pa_threaded_mainloop *mainloop = static_cast<pa_threaded_mainloop*>(userdata);
+        pa_threaded_mainloop_signal(mainloop, 0);
+    };
+
+    pa_operation *op = pa_context_set_default_sink(
+        m_context, sinkName.toUtf8().constData(), successCallback, m_mainloop);
+    bool success = waitForOperation(op);
+    if (op) pa_operation_unref(op);
+    pa_threaded_mainloop_unlock(m_mainloop);
+
+    return success;
+}
+
+QString PulseAudioController::getSinkNameForDevice(const QString &macAddress)
+{
+    if (!m_initialized || macAddress.isEmpty()) return QString();
+
+    struct CallbackData {
+        QString sinkName;
+        QString targetMac;
+        pa_threaded_mainloop *mainloop;
+    } data;
+    data.targetMac = macAddress;
+    data.mainloop = m_mainloop;
+
+    auto callback = [](pa_context *c, const pa_sink_info *info, int eol, void *userdata) {
+        Q_UNUSED(c);
+        CallbackData *d = static_cast<CallbackData*>(userdata);
+        if (eol > 0)
+        {
+            pa_threaded_mainloop_signal(d->mainloop, 0);
+            return;
+        }
+        if (info && d->sinkName.isEmpty())
+        {
+            QString name = QString::fromUtf8(info->name);
+            if (name.startsWith("bluez") && name.contains(d->targetMac, Qt::CaseInsensitive))
+            {
+                d->sinkName = name;
+            }
+        }
+    };
+
+    pa_threaded_mainloop_lock(m_mainloop);
+    pa_operation *op = pa_context_get_sink_info_list(m_context, callback, &data);
+    if (op)
+    {
+        waitForOperation(op);
+        pa_operation_unref(op);
+    }
+    pa_threaded_mainloop_unlock(m_mainloop);
+
+    return data.sinkName;
+}
+
 int PulseAudioController::getSinkVolume(const QString &sinkName)
 {
     if (!m_initialized) return -1;
@@ -192,6 +256,43 @@ bool PulseAudioController::setCardProfile(const QString &cardName, const QString
     pa_threaded_mainloop_unlock(m_mainloop);
 
     return success;
+}
+
+QString PulseAudioController::getActiveCardProfile(const QString &cardName)
+{
+    if (!m_initialized || cardName.isEmpty()) return QString();
+
+    struct CallbackData {
+        QString activeProfile;
+        pa_threaded_mainloop *mainloop;
+    } data;
+    data.mainloop = m_mainloop;
+
+    auto callback = [](pa_context *c, const pa_card_info *info, int eol, void *userdata) {
+        Q_UNUSED(c);
+        CallbackData *d = static_cast<CallbackData*>(userdata);
+        if (eol > 0)
+        {
+            pa_threaded_mainloop_signal(d->mainloop, 0);
+            return;
+        }
+        if (info && info->active_profile && info->active_profile->name)
+        {
+            d->activeProfile = QString::fromUtf8(info->active_profile->name);
+        }
+    };
+
+    pa_threaded_mainloop_lock(m_mainloop);
+    pa_operation *op = pa_context_get_card_info_by_name(
+        m_context, cardName.toUtf8().constData(), callback, &data);
+    if (op)
+    {
+        waitForOperation(op);
+        pa_operation_unref(op);
+    }
+    pa_threaded_mainloop_unlock(m_mainloop);
+
+    return data.activeProfile;
 }
 
 QString PulseAudioController::getCardNameForDevice(const QString &macAddress)
