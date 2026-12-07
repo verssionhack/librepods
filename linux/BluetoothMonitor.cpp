@@ -117,6 +117,38 @@ bool BluetoothMonitor::checkAlreadyConnectedDevices()
     return deviceFound;
 }
 
+QString BluetoothMonitor::getDefaultAdapterAddress()
+{
+    if (!m_dbus.isConnected())
+        return QString();
+
+    QDBusInterface objectManager("org.bluez", "/", "org.freedesktop.DBus.ObjectManager", m_dbus);
+    QDBusMessage reply = objectManager.call("GetManagedObjects");
+    if (reply.type() == QDBusMessage::ErrorMessage || reply.arguments().isEmpty())
+        return QString();
+
+    QVariant firstArg = reply.arguments().constFirst();
+    QDBusArgument arg = firstArg.value<QDBusArgument>();
+    ManagedObjectList managedObjects;
+    arg >> managedObjects;
+
+    for (auto it = managedObjects.constBegin(); it != managedObjects.constEnd(); ++it)
+    {
+        const QMap<QString, QVariantMap> &interfaces = it.value();
+        if (interfaces.contains("org.bluez.Adapter1"))
+        {
+            const QVariantMap &adapterProps = interfaces.value("org.bluez.Adapter1");
+            if (adapterProps.contains("Address"))
+            {
+                QString addr = adapterProps["Address"].toString().toUpper();
+                if (!addr.isEmpty() && addr != "00:00:00:00:00:00")
+                    return addr;
+            }
+        }
+    }
+    return QString();
+}
+
 void BluetoothMonitor::onPropertiesChanged(const QString &interface, const QVariantMap &changedProps, const QStringList &invalidatedProps)
 {
     Q_UNUSED(invalidatedProps);

@@ -19,7 +19,7 @@ MediaController::MediaController(QObject *parent) : QObject(parent) {
   }
 }
 
-void MediaController::handleEarDetection(EarDetection *earDetection)
+void MediaController::handleEarDetection(EarDetection *earDetection, bool allowActivateA2dp)
 {
   if (earDetectionBehavior == Disabled)
   {
@@ -32,7 +32,8 @@ void MediaController::handleEarDetection(EarDetection *earDetection)
 
   LOG_DEBUG("Ear detection status: primaryInEar="
             << primaryInEar << ", secondaryInEar=" << secondaryInEar
-            << ", isAirPodsActive=" << isActiveOutputDeviceAirPods());
+            << ", isAirPodsActive=" << isActiveOutputDeviceAirPods()
+            << ", allowActivateA2dp=" << allowActivateA2dp);
 
   // First handle playback pausing based on selected behavior
   bool shouldPause = false;
@@ -62,12 +63,19 @@ void MediaController::handleEarDetection(EarDetection *earDetection)
   if (primaryInEar || secondaryInEar)
   {
     LOG_INFO("At least one AirPod is in ear");
-    activateA2dpProfile();
-
-    // Resume if conditions are met and we previously paused
-    if (shouldResume && !pausedByAppServices.isEmpty() && isActiveOutputDeviceAirPods())
+    if (allowActivateA2dp)
     {
-      play();
+      activateA2dpProfile();
+
+      // Resume if conditions are met and we previously paused
+      if (shouldResume && !pausedByAppServices.isEmpty() && isActiveOutputDeviceAirPods())
+      {
+        play();
+      }
+    }
+    else
+    {
+      LOG_DEBUG("Skipping A2DP activation on ear detection because another device owns audio");
     }
   }
   else
@@ -90,6 +98,10 @@ void MediaController::followMediaChanges() {
           {
             LOG_DEBUG("Playback status changed: " << status);
             MediaState state = mediaStateFromPlayerctlOutput(status);
+            if (state == MediaState::Playing && getPlayingMediaPlayers().isEmpty()) {
+              LOG_DEBUG("Ignoring Playing signal with no active local MPRIS player");
+              return;
+            }
             emit mediaStateChanged(state);
           });
 }
@@ -272,7 +284,8 @@ QStringList MediaController::getPlayingMediaPlayers()
   QStringList services = bus.interface()->registeredServiceNames().value();
   for (const QString &service : services)
   {
-    if (!service.startsWith("org.mpris.MediaPlayer2."))
+    if (!service.startsWith("org.mpris.MediaPlayer2.") ||
+        service.startsWith("org.mpris.MediaPlayer2.kdeconnect.mpris_"))
     {
       continue;
     }
@@ -357,7 +370,8 @@ void MediaController::pause()
 
   for (const QString &service : services)
   {
-    if (!service.startsWith("org.mpris.MediaPlayer2."))
+    if (!service.startsWith("org.mpris.MediaPlayer2.") ||
+        service.startsWith("org.mpris.MediaPlayer2.kdeconnect.mpris_"))
     {
       continue;
     }
@@ -401,6 +415,57 @@ void MediaController::pause()
   else
   {
     LOG_INFO("No playing media players found to pause");
+  }
+}
+
+void MediaController::pauseAllMedia()
+{
+  QDBusConnection bus = QDBusConnection::sessionBus();
+  QStringList services = bus.interface()->registeredServiceNames().value();
+
+  pausedByAppServices.clear();
+  int pausedCount = 0;
+
+  for (const QString &service : services)
+  {
+    if (!service.startsWith("org.mpris.MediaPlayer2.") ||
+        service.startsWith("org.mpris.MediaPlayer2.kdeconnect.mpris_"))
+    {
+      continue;
+    }
+
+    QDBusInterface playerInterface(
+        service,
+        "/org/mpris/MediaPlayer2",
+        "org.mpris.MediaPlayer2.Player",
+        bus);
+
+    if (!playerInterface.isValid())
+    {
+      continue;
+    }
+
+    QVariant playbackStatus = playerInterface.property("PlaybackStatus");
+    if (!playbackStatus.isValid() || playbackStatus.toString() != "Playing")
+    {
+      continue;
+    }
+
+    QDBusReply<void> reply = playerInterface.call("Pause");
+    if (reply.isValid())
+    {
+      LOG_INFO("Paused playback due to device switch: " << service);
+      pausedCount++;
+    }
+    else
+    {
+      LOG_ERROR("Failed to pause " << service << ": " << reply.error().message());
+    }
+  }
+
+  if (pausedCount > 0)
+  {
+    LOG_INFO("Paused " << pausedCount << " media player(s) after ownership yield");
   }
 }
 

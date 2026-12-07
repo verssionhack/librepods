@@ -53,7 +53,8 @@ QString PlayerStatusWatcher::getCurrentPlaybackStatus(const QString &playerServi
     QStringList services = bus.interface()->registeredServiceNames().value();
 
     for (const QString &service : services) {
-        if (service.startsWith("org.mpris.MediaPlayer2.")) {
+        if (service.startsWith("org.mpris.MediaPlayer2.") &&
+            !service.startsWith("org.mpris.MediaPlayer2.kdeconnect.mpris_")) {
             QDBusInterface iface(service, "/org/mpris/MediaPlayer2",
                                "org.mpris.MediaPlayer2.Player", bus);
             

@@ -30,6 +30,7 @@
 #include "ble/bleutils.h"
 #include "QRCodeImageProvider.hpp"
 #include "systemsleepmonitor.hpp"
+#include "smartroutingcontroller.h"
 
 using namespace AirpodsTrayApp::Enums;
 
@@ -47,6 +48,11 @@ class AirPodsTrayApp : public QObject {
     Q_PROPERTY(DeviceInfo *deviceInfo READ deviceInfo CONSTANT)
     Q_PROPERTY(QString phoneMacStatus READ phoneMacStatus NOTIFY phoneMacStatusChanged)
     Q_PROPERTY(bool hearingAidEnabled READ hearingAidEnabled WRITE setHearingAidEnabled NOTIFY hearingAidEnabledChanged)
+    Q_PROPERTY(bool autoSwitchEnabled READ autoSwitchEnabled WRITE setAutoSwitchEnabled NOTIFY autoSwitchEnabledChanged)
+    Q_PROPERTY(bool ownsConnection READ ownsConnection NOTIFY smartRoutingStateChanged)
+    Q_PROPERTY(bool hasOtherConnectedDevices READ hasOtherConnectedDevices NOTIFY smartRoutingStateChanged)
+    Q_PROPERTY(QString otherConnectedDevicesSummary READ otherConnectedDevicesSummary NOTIFY smartRoutingStateChanged)
+    Q_PROPERTY(bool vendorIdSpoofed READ vendorIdSpoofed CONSTANT)
 
 public:
     AirPodsTrayApp(bool debugMode, bool hideOnStart, QQmlApplicationEngine *parent = nullptr)
@@ -54,6 +60,8 @@ public:
         , m_autoStartManager(new AutoStartManager(this)), m_hideOnStart(hideOnStart), parent(parent)
         , m_deviceInfo(new DeviceInfo(this)), m_bleManager(new BleManager(this))
         , m_systemSleepMonitor(new SystemSleepMonitor(this))
+        , m_smartRouting(new SmartRoutingController(this))
+        , m_vendorIdSpoofed(SmartRoutingController::isVendorIdSpoofed())
     {
         QLoggingCategory::setFilterRules(QString("librepods.debug=%1").arg(debugMode ? "true" : "false"));
         LOG_INFO("Initializing LibrePods");
@@ -66,6 +74,7 @@ public:
         connect(trayManager, &TrayIconManager::openSettings, this, &AirPodsTrayApp::onOpenSettings);
         connect(trayManager, &TrayIconManager::noiseControlChanged, this, &AirPodsTrayApp::setNoiseControlMode);
         connect(trayManager, &TrayIconManager::conversationalAwarenessToggled, this, &AirPodsTrayApp::setConversationalAwareness);
+        connect(trayManager, &TrayIconManager::takeOverAudioRequested, this, [this]() { takeOverAudio(false); });
         connect(m_deviceInfo, &DeviceInfo::batteryStatusChanged, trayManager, &TrayIconManager::updateBatteryStatus);
         connect(m_deviceInfo, &DeviceInfo::noiseControlModeChanged, trayManager, &TrayIconManager::updateNoiseControlState);
         connect(m_deviceInfo, &DeviceInfo::conversationalAwarenessChanged, trayManager, &TrayIconManager::updateConversationalAwareness);
@@ -88,13 +97,41 @@ public:
 
         // Load settings
         CrossDevice.isEnabled = loadCrossDeviceEnabled();
+        m_smartRouting->setEnabled(loadAutoSwitchEnabled());
         setEarDetectionBehavior(loadEarDetectionSettings());
         setRetryAttempts(loadRetryAttempts());
+
+        // Wire Apple / Multi-device Smart Routing (TiPi)
+        connect(m_smartRouting, &SmartRoutingController::sendPacketRequested,
+                this, &AirPodsTrayApp::writePacketToSocket);
+        connect(m_smartRouting, &SmartRoutingController::yieldAudioRequested,
+                this, [this](const QString &peerName) {
+                    LOG_INFO("Yielding AirPods audio to " << peerName);
+                    mediaController->pauseAllMedia();
+                    mediaController->removeAudioOutputDevice();
+                });
+        connect(m_smartRouting, &SmartRoutingController::activateAudioRequested,
+                this, [this]() {
+                    mediaController->activateA2dpProfile();
+                });
+        connect(m_smartRouting, &SmartRoutingController::showNotificationRequested,
+                trayManager, &TrayIconManager::showNotification);
+        connect(m_smartRouting, &SmartRoutingController::stateChanged,
+                this, &AirPodsTrayApp::smartRoutingStateChanged);
 
         monitor->checkAlreadyConnectedDevices();
         LOG_INFO("AirPodsTrayApp initialized");
 
         QBluetoothLocalDevice localDevice;
+        QString localAdapterMac = localDevice.isValid() ? localDevice.address().toString().toUpper() : QString();
+        if (localAdapterMac.isEmpty() || localAdapterMac == QStringLiteral("00:00:00:00:00:00")) {
+            localAdapterMac = monitor->getDefaultAdapterAddress();
+        }
+        if (!localAdapterMac.isEmpty()) {
+            m_smartRouting->setLocalMac(localAdapterMac);
+        } else {
+            LOG_WARN("Could not determine local Bluetooth adapter MAC; SmartRouting peer registration may be limited");
+        }
 
         const QList<QBluetoothAddress> connectedDevices = localDevice.connectedDevices();
         for (const QBluetoothAddress &address : connectedDevices) {
@@ -107,8 +144,10 @@ public:
                 {
                     QString formattedAddress = address.toString().replace(":", "_");
                     mediaController->setConnectedDeviceMacAddress(formattedAddress);
-                    mediaController->activateA2dpProfile();
-                    LOG_INFO("A2DP profile activation attempted for AirPods found on startup");
+                    if (m_smartRouting->shouldActivateAudioOnEarDetection()) {
+                        mediaController->activateA2dpProfile();
+                        LOG_INFO("A2DP profile activation attempted for AirPods found on startup");
+                    }
                 });
                 return;
             }
@@ -137,6 +176,11 @@ public:
     DeviceInfo *deviceInfo() const { return m_deviceInfo; }
     QString phoneMacStatus() const { return m_phoneMacStatus; }
     bool hearingAidEnabled() const { return m_deviceInfo->hearingAidEnabled(); }
+    bool autoSwitchEnabled() const { return m_smartRouting->isEnabled(); }
+    bool ownsConnection() const { return !m_smartRouting->hasOwnershipState() || m_smartRouting->ownsConnection(); }
+    bool hasOtherConnectedDevices() const { return m_smartRouting->hasOtherConnectedDevices(); }
+    QString otherConnectedDevicesSummary() const { return m_smartRouting->otherConnectedDevicesSummary(); }
+    bool vendorIdSpoofed() const { return m_vendorIdSpoofed; }
 
 private:
     bool debugMode;
@@ -383,6 +427,32 @@ public slots:
         m_deviceInfo->setHearingAidEnabled(enabled);
     }
 
+    void setAutoSwitchEnabled(bool enabled)
+    {
+        if (m_smartRouting->isEnabled() == enabled)
+            return;
+
+        m_smartRouting->setEnabled(enabled);
+        saveAutoSwitchEnabled(enabled);
+        emit autoSwitchEnabledChanged(enabled);
+    }
+
+    void takeOverAudio(bool reverse = false)
+    {
+        if (areAirpodsConnected())
+        {
+            m_smartRouting->requestTakeOver(/*manual=*/true, /*reverse=*/reverse, /*budsInEar=*/true);
+        }
+        else if (!m_deviceInfo->bluetoothAddress().isEmpty())
+        {
+            connectToAirPods(true);
+        }
+        else
+        {
+            LOG_WARN("Cannot switch audio: AirPods are not connected");
+        }
+    }
+
     bool writePacketToSocket(const QByteArray &packet, const QString &logMessage)
     {
         if (socket && socket->isOpen())
@@ -400,6 +470,9 @@ public slots:
 
     bool loadCrossDeviceEnabled() { return m_settings->value("crossdevice/enabled", false).toBool(); }
     void saveCrossDeviceEnabled() { m_settings->setValue("crossdevice/enabled", CrossDevice.isEnabled); }
+
+    bool loadAutoSwitchEnabled() const { return m_settings->value("smartrouting/enabled", true).toBool(); }
+    void saveAutoSwitchEnabled(bool enabled) { m_settings->setValue("smartrouting/enabled", enabled); }
 
     int loadEarDetectionSettings() { return m_settings->value("earDetection/setting", MediaController::EarDetectionBehavior::PauseWhenOneRemoved).toInt(); }
     void saveEarDetectionSettings() { m_settings->setValue("earDetection/setting", mediaController->getEarDetectionBehavior()); }
@@ -432,8 +505,10 @@ public slots:
             // Always activate A2DP profile after system wake since the profile might have been lost
             QTimer::singleShot(1000, this, [this]()
             {
-                mediaController->activateA2dpProfile();
-                LOG_INFO("A2DP profile activation attempted after system wake-up");
+                if (m_smartRouting->shouldActivateAudioOnEarDetection()) {
+                    mediaController->activateA2dpProfile();
+                    LOG_INFO("A2DP profile activation attempted after system wake-up");
+                }
             });
         }
 
@@ -497,8 +572,10 @@ private slots:
                 QString formattedAddress = address;
                 formattedAddress = formattedAddress.replace(":", "_");
                 mediaController->setConnectedDeviceMacAddress(formattedAddress);
-                mediaController->activateA2dpProfile();
-                LOG_INFO("A2DP profile activation attempted for newly connected device");
+                if (m_smartRouting->shouldActivateAudioOnEarDetection()) {
+                    mediaController->activateA2dpProfile();
+                    LOG_INFO("A2DP profile activation attempted for newly connected device");
+                }
             }
         });
     }
@@ -519,6 +596,7 @@ private slots:
         }
 
         // Clear the device name and model
+        m_smartRouting->reset();
         m_deviceInfo->reset();
         m_bleManager->startScan();
         emit airPodsStatusChanged();
@@ -670,12 +748,18 @@ private slots:
         else if (data.startsWith(AirPodsPackets::Parse::FEATURES_ACK))
         {
             writePacketToSocket(AirPodsPackets::Connection::REQUEST_NOTIFICATIONS, "Request notifications packet written: ");
+            writePacketToSocket(AirPodsPackets::Connection::HOST_CAPABILITIES, "Host capabilities packet written: ");
 
             QTimer::singleShot(2000, this, [this]() {
                 if (m_deviceInfo->batteryStatus().isEmpty()) {
                     writePacketToSocket(AirPodsPackets::Connection::REQUEST_NOTIFICATIONS, "Request notifications packet written: ");
                 }
             });
+        }
+        // Apple Multi-Device / Smart Routing packets (OwnsConnection, ConnectedDevices, AudioSource, SmartRoutingResp)
+        else if (m_smartRouting->handlePacket(data))
+        {
+            return;
         }
         // Magic Cloud Keys Response
         else if (data.startsWith(AirPodsPackets::MagicPairing::MAGIC_CLOUD_KEYS_HEADER))
@@ -719,7 +803,9 @@ private slots:
         else if (data.size() == 8 && data.startsWith(AirPodsPackets::Parse::EAR_DETECTION))
         {
             m_deviceInfo->getEarDetection()->parseData(data);
-            mediaController->handleEarDetection(m_deviceInfo->getEarDetection());
+            mediaController->handleEarDetection(
+                m_deviceInfo->getEarDetection(),
+                m_smartRouting->shouldActivateAudioOnEarDetection());
         }
         // Battery Status
         else if ((data.size() == 22 || data.size() == 12) && data.startsWith(AirPodsPackets::Parse::BATTERY_STATUS))
@@ -739,7 +825,8 @@ private slots:
             parseMetadata(data);
             initiateMagicPairing();
             mediaController->setConnectedDeviceMacAddress(m_deviceInfo->bluetoothAddress().replace(":", "_"));
-            if (m_deviceInfo->getEarDetection()->oneOrMorePodsInEar()) // AirPods get added as output device only after this
+            if (m_deviceInfo->getEarDetection()->oneOrMorePodsInEar() &&
+                m_smartRouting->shouldActivateAudioOnEarDetection()) // AirPods get added as output device only after this
             {
                 mediaController->activateA2dpProfile();
             }
@@ -887,9 +974,17 @@ private slots:
 public:
     void handleMediaStateChange(MediaController::MediaState state) {
         if (state == MediaController::MediaState::Playing) {
-            LOG_INFO("Media started playing, sending disconnect request to Android and taking over audio");
-            sendDisconnectRequestToAndroid();
-            connectToAirPods(true);
+            if (areAirpodsConnected()) {
+                LOG_INFO("Media started playing while AirPods connected; checking Apple/Multi-device takeover");
+                m_smartRouting->requestTakeOver(
+                    /*manual=*/false,
+                    /*reverse=*/false,
+                    /*budsInEar=*/m_deviceInfo->getEarDetection()->oneOrMorePodsInEar());
+            } else if (CrossDevice.isEnabled) {
+                LOG_INFO("Media started playing, sending disconnect request to Android and taking over audio");
+                sendDisconnectRequestToAndroid();
+                connectToAirPods(true);
+            }
         }
     }
 
@@ -969,6 +1064,8 @@ signals:
     void oneBudANCModeChanged(bool enabled);
     void phoneMacStatusChanged();
     void hearingAidEnabledChanged(bool enabled);
+    void autoSwitchEnabledChanged(bool enabled);
+    void smartRoutingStateChanged();
 
 private:
     QBluetoothSocket *socket = nullptr;
@@ -985,6 +1082,8 @@ private:
     DeviceInfo *m_deviceInfo;
     BleManager *m_bleManager;
     SystemSleepMonitor *m_systemSleepMonitor = nullptr;
+    SmartRoutingController *m_smartRouting = nullptr;
+    bool m_vendorIdSpoofed = false;
     QString m_phoneMacStatus;
 };
 
@@ -1100,6 +1199,12 @@ int main(int argc, char *argv[]) {
             }
             else if (msg == "noise:adaptive") {
                 trayApp->setNoiseControlModeInt(3);
+            }
+            else if (msg == "takeover") {
+                trayApp->takeOverAudio(false);
+            }
+            else if (msg == "reverse") {
+                trayApp->takeOverAudio(true);
             }
             else
             {

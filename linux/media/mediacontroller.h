@@ -31,7 +31,7 @@ public:
   explicit MediaController(QObject *parent = nullptr);
   ~MediaController();
 
-  void handleEarDetection(EarDetection*);
+  void handleEarDetection(EarDetection*, bool allowActivateA2dp = true);
   void followMediaChanges();
   bool isActiveOutputDeviceAirPods();
   void handleConversationalAwareness(const QByteArray &data);
@@ -47,6 +47,7 @@ public:
 
   void play();
   void pause();
+  void pauseAllMedia();
   MediaState getCurrentMediaState() const;
 
 Q_SIGNALS:

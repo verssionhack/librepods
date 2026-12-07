@@ -171,6 +171,23 @@ ApplicationWindow {
                     checked: airPodsTrayApp.deviceInfo.hearingAidEnabled
                     onCheckedChanged: airPodsTrayApp.setHearingAidEnabled(checked)
                 }
+
+                Column {
+                    visible: airPodsTrayApp.airpodsConnected && (airPodsTrayApp.hasOtherConnectedDevices || !airPodsTrayApp.ownsConnection)
+                    spacing: 6
+
+                    Label {
+                        visible: airPodsTrayApp.otherConnectedDevicesSummary !== ""
+                        text: qsTr("Also connected: ") + airPodsTrayApp.otherConnectedDevicesSummary
+                        font.pixelSize: 12
+                        opacity: 0.75
+                    }
+
+                    Button {
+                        text: airPodsTrayApp.ownsConnection ? qsTr("Reclaim Audio Here") : qsTr("Switch Audio Here")
+                        onClicked: airPodsTrayApp.takeOverAudio(false)
+                    }
+                }
             }
 
             RoundButton {
@@ -219,6 +236,23 @@ ApplicationWindow {
                             currentIndex: airPodsTrayApp.earDetectionBehavior
                             onActivated: airPodsTrayApp.earDetectionBehavior = currentIndex
                         }
+                    }
+
+                    Switch {
+                        text: qsTr("Auto-Switch with Apple / Multi-Device")
+                        checked: airPodsTrayApp.autoSwitchEnabled
+                        onCheckedChanged: {
+                            airPodsTrayApp.autoSwitchEnabled = checked
+                        }
+                    }
+
+                    Label {
+                        visible: airPodsTrayApp.autoSwitchEnabled && !airPodsTrayApp.vendorIdSpoofed
+                        width: parent.width - 40
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 11
+                        opacity: 0.75
+                        text: qsTr("Requires Apple VendorID in /etc/bluetooth/main.conf (DeviceID = bluetooth:004C:0000:0000) and restarting bluetooth for iOS/macOS handoff.")
                     }
 
                     Switch {

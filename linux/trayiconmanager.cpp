@@ -67,6 +67,11 @@ void TrayIconManager::setupMenuActions()
     trayMenu->addAction(settingsMenu);
     connect(settingsMenu, &QAction::triggered, qApp, [this](){emit openSettings();});
 
+    // Switch Audio Here (Apple / Multi-Device Takeover)
+    switchAudioAction = new QAction(tr("Switch Audio Here"), trayMenu);
+    trayMenu->addAction(switchAudioAction);
+    connect(switchAudioAction, &QAction::triggered, this, [this]() { emit takeOverAudioRequested(); });
+
     trayMenu->addSeparator();
 
     // Conversational Awareness Toggle

@@ -49,6 +49,7 @@ private:
     QSystemTrayIcon *trayIcon;
     QMenu *trayMenu;
     QAction *caToggleAction;
+    QAction *switchAudioAction;
     QActionGroup *noiseControlGroup;
     bool m_notificationsEnabled = true;
 
@@ -60,6 +61,7 @@ signals:
     void trayClicked();
     void noiseControlChanged(AirpodsTrayApp::Enums::NoiseControlMode);
     void conversationalAwarenessToggled(bool enabled);
+    void takeOverAudioRequested();
     void openApp();
     void openSettings();
 };

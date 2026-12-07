@@ -44,6 +44,8 @@ qt_add_executable(librepods
     media/playerstatuswatcher.cpp
     media/playerstatuswatcher.h
     systemsleepmonitor.hpp
+    smartroutingcontroller.cpp
+    smartroutingcontroller.h
 )
 
 qt_add_qml_module(librepods
@@ -110,3 +112,17 @@ qt_add_translations(librepods
 # Install translation files
 install(FILES ${QM_FILES}
     DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/librepods/translations")
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(test_smartrouting
+        tests/test_smartrouting.cpp
+        smartroutingcontroller.cpp
+        smartroutingcontroller.h
+        airpods_packets.h
+        logger.h
+    )
+    target_include_directories(test_smartrouting PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(test_smartrouting PRIVATE Qt6::Core)
+    add_test(NAME test_smartrouting COMMAND test_smartrouting)
+endif()

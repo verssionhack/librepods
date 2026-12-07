@@ -35,6 +35,7 @@ A native Linux application to control your AirPods, with support for:
    - Supports adjusting hearing aid- amplification, balance, tone, ambient noise reduction, own voice amplification, and conversation boost
    - Supports setting the values for left and right hearing aids (this is not a hearing test! you need to have an audiogram to set the values)
 - Seamless handoff between Android and Linux
+- Automatic multi-device switching with iOS / iPadOS / macOS (via Apple AACP Smart Routing / TiPi, requires Apple VendorID spoofing)
 
 ## Prerequisites
 
@@ -170,6 +171,25 @@ librepods-ctl
 | `noise:anc` | Enable Active Noise Cancellation |
 | `noise:transparency` | Enable Transparency mode |
 | `noise:adaptive` | Enable Adaptive mode |
+| `takeover` | Switch AirPods audio to this PC |
+| `reverse` | Reclaim AirPods audio after a reverse switch |
+
+### Multi-Device Auto-Switching with iOS / macOS
+
+LibrePods supports automatic audio switching (AACP Smart Routing / TiPi) between Linux and Apple devices (iPhone, iPad, Mac) as well as other LibrePods devices when up to two devices are connected simultaneously:
+
+1. Configure Apple VendorID spoofing in `/etc/bluetooth/main.conf` under `[General]`:
+   ```ini
+   DeviceID = bluetooth:004C:0000:0000
+   ```
+2. Restart Bluetooth and re-pair your AirPods if needed:
+   ```bash
+   sudo systemctl restart bluetooth
+   ```
+3. Ensure **Auto-Switch with Apple / Multi-Device** is enabled in LibrePods Settings (enabled by default).
+   - Starting media playback on Linux automatically takes over audio and shows the native switch banner on iOS/macOS.
+   - Starting audio or a call on iOS/macOS automatically pauses Linux media and releases A2DP.
+   - You can also switch manually via the app button, tray menu (**Switch Audio Here**), or `librepods-ctl takeover`.
 
 ### Example
 ```bash

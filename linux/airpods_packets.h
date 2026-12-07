@@ -3,6 +3,10 @@
 #define AIRPODS_PACKETS_H
 
 #include <QByteArray>
+#include <QList>
+#include <QRegularExpression>
+#include <QString>
+#include <QStringList>
 #include <optional>
 #include <climits>
 
@@ -151,7 +155,410 @@ namespace AirPodsPackets
         static const QByteArray HANDSHAKE = QByteArray::fromHex("00000400010002000000000000000000");
         static const QByteArray SET_SPECIFIC_FEATURES = QByteArray::fromHex("040004004d00d700000000000000");
         static const QByteArray REQUEST_NOTIFICATIONS = QByteArray::fromHex("040004000f00ffffffffff");
+        static const QByteArray HOST_CAPABILITIES = QByteArray::fromHex("04000400290000ffffffffffffff");
         static const QByteArray AIRPODS_DISCONNECTED = QByteArray::fromHex("00010000");
+    }
+
+    // Connection Ownership (Control Command 0x06)
+    namespace OwnsConnection
+    {
+        static const QByteArray HEADER = ControlCommand::HEADER + static_cast<char>(0x06);
+        static const QByteArray OWN = ControlCommand::createCommand(0x06, 0x01);
+        static const QByteArray RELEASE = ControlCommand::createCommand(0x06, 0x00);
+
+        inline std::optional<bool> parseState(const QByteArray &data)
+        {
+            if (!data.startsWith(HEADER) || data.size() < HEADER.size() + 1)
+                return std::nullopt;
+            return static_cast<quint8>(data.at(HEADER.size())) != 0x00;
+        }
+    }
+
+    // Apple Multi-Device / Smart Routing (TiPi) Packets
+    namespace SmartRouting
+    {
+        static const QByteArray CONNECTED_DEVICES_HEADER = QByteArray::fromHex("040004002e00");
+        static const QByteArray AUDIO_SOURCE_HEADER = QByteArray::fromHex("040004000e00");
+        static const QByteArray RELAY_HEADER = QByteArray::fromHex("040004001000");
+        static const QByteArray RESPONSE_HEADER = QByteArray::fromHex("040004001100");
+
+        enum class AudioSourceType : quint8
+        {
+            None = 0x00,
+            Call = 0x01,
+            Media = 0x02
+        };
+
+        struct AudioSource
+        {
+            QString mac;
+            AudioSourceType type = AudioSourceType::None;
+        };
+
+        struct ConnectedDevice
+        {
+            QString mac;
+            quint8 info1 = 0;
+            quint8 info2 = 0;
+            QString deviceType;
+        };
+
+        struct SmartRoutingResponse
+        {
+            QString senderMac;
+            QString detectedDeviceType;
+            bool setOwnershipToFalse = false;
+            bool reverseBannerTapped = false;
+            bool showNearbyUI = false;
+        };
+
+        inline bool isValidMac(const QString &mac)
+        {
+            static const QRegularExpression re(QStringLiteral("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"));
+            return re.match(mac).hasMatch();
+        }
+
+        inline QString normalizeMac(const QString &mac)
+        {
+            return mac.trimmed().toUpper();
+        }
+
+        inline QByteArray macToReversedBytes(const QString &mac)
+        {
+            QString normalized = normalizeMac(mac);
+            if (!isValidMac(normalized))
+                return QByteArray();
+
+            const QStringList parts = normalized.split(':');
+            QByteArray bytes;
+            bytes.reserve(6);
+            for (int i = 5; i >= 0; --i)
+            {
+                bool ok = false;
+                quint8 byteVal = static_cast<quint8>(parts.at(i).toUInt(&ok, 16));
+                if (!ok)
+                    return QByteArray();
+                bytes.append(static_cast<char>(byteVal));
+            }
+            return bytes;
+        }
+
+        inline QString bytesToMac(const QByteArray &data, int offset, bool reversed)
+        {
+            if (offset < 0 || offset + 6 > data.size())
+                return QString();
+
+            QStringList parts;
+            parts.reserve(6);
+            for (int i = 0; i < 6; ++i)
+            {
+                int idx = reversed ? (offset + 5 - i) : (offset + i);
+                parts.append(QStringLiteral("%1").arg(static_cast<quint8>(data.at(idx)), 2, 16, QChar('0')).toUpper());
+            }
+            return parts.join(':');
+        }
+
+        inline void appendOpackString(QByteArray &buf, const QByteArray &str)
+        {
+            const int len = str.size();
+            if (len <= 32)
+            {
+                buf.append(static_cast<char>(0x40 + len));
+            }
+            else if (len <= 0xFF)
+            {
+                buf.append(static_cast<char>(0x61));
+                buf.append(static_cast<char>(len));
+            }
+            else
+            {
+                buf.append(static_cast<char>(0x62));
+                buf.append(static_cast<char>(len & 0xFF));
+                buf.append(static_cast<char>((len >> 8) & 0xFF));
+            }
+            buf.append(str);
+        }
+
+        inline QByteArray buildRelayPacket(const QString &targetMac, const QByteArray &opackPayload)
+        {
+            const QByteArray targetBytes = macToReversedBytes(targetMac);
+            if (targetBytes.size() != 6 || opackPayload.isEmpty())
+                return QByteArray();
+
+            const quint16 payloadLen = static_cast<quint16>(opackPayload.size());
+            QByteArray packet;
+            packet.reserve(RELAY_HEADER.size() + 6 + 2 + opackPayload.size());
+            packet.append(RELAY_HEADER);
+            packet.append(targetBytes);
+            packet.append(static_cast<char>(payloadLen & 0xFF));
+            packet.append(static_cast<char>((payloadLen >> 8) & 0xFF));
+            packet.append(opackPayload);
+            return packet;
+        }
+
+        inline QByteArray createMediaInformationNewDevicePacket(
+            const QString &selfMac,
+            const QString &targetMac,
+            const QString &deviceLabel = QStringLiteral("Mac"))
+        {
+            const QString normSelf = normalizeMac(selfMac);
+            if (!isValidMac(normSelf) || !isValidMac(normalizeMac(targetMac)))
+                return QByteArray();
+
+            QByteArray payload;
+            payload.append(static_cast<char>(0x01));
+            payload.append(static_cast<char>(0xE5));
+            appendOpackString(payload, "playingApp");
+            appendOpackString(payload, "NA");
+            appendOpackString(payload, "hostStreamingState");
+            appendOpackString(payload, "NO");
+            appendOpackString(payload, "btAddress");
+            appendOpackString(payload, normSelf.toUtf8());
+            appendOpackString(payload, "btName");
+            appendOpackString(payload, deviceLabel.toUtf8());
+            appendOpackString(payload, "otherDeviceAudioCategory");
+            payload.append(static_cast<char>(0x30));
+            payload.append(static_cast<char>(0x64));
+
+            return buildRelayPacket(targetMac, payload);
+        }
+
+        inline QByteArray createAddTiPiDevicePacket(
+            const QString &selfMac,
+            const QString &targetMac,
+            const QString &deviceLabel = QStringLiteral("Mac"))
+        {
+            const QString normSelf = normalizeMac(selfMac);
+            if (!isValidMac(normSelf) || !isValidMac(normalizeMac(targetMac)))
+                return QByteArray();
+
+            QByteArray payload;
+            payload.append(static_cast<char>(0x01));
+            payload.append(static_cast<char>(0xE5));
+            appendOpackString(payload, "idleTime");
+            payload.append(static_cast<char>(0x08)); // OPACK int 0
+            appendOpackString(payload, "newTipi");
+            payload.append(static_cast<char>(0x01)); // OPACK bool true
+            appendOpackString(payload, "btAddress");
+            appendOpackString(payload, normSelf.toUtf8());
+            appendOpackString(payload, "btName");
+            appendOpackString(payload, deviceLabel.toUtf8());
+            appendOpackString(payload, "nearbyAudioScore");
+            payload.append(static_cast<char>(0x0E)); // OPACK int 6
+
+            return buildRelayPacket(targetMac, payload);
+        }
+
+        inline QByteArray createMediaInformationPacket(
+            const QString &selfMac,
+            const QString &targetMac,
+            bool streamingState,
+            const QString &deviceLabel = QStringLiteral("Mac"))
+        {
+            const QString normSelf = normalizeMac(selfMac);
+            if (!isValidMac(normSelf) || !isValidMac(normalizeMac(targetMac)))
+                return QByteArray();
+
+            QByteArray payload;
+            payload.append(static_cast<char>(0x01));
+            payload.append(static_cast<char>(0xE5));
+            appendOpackString(payload, "PlayingApp");
+            appendOpackString(payload, "com.google.ios.youtube");
+            appendOpackString(payload, "HostStreamingState");
+            appendOpackString(payload, streamingState ? "YES" : "NO");
+            appendOpackString(payload, "btAddress");
+            appendOpackString(payload, normSelf.toUtf8());
+            appendOpackString(payload, "btName");
+            appendOpackString(payload, deviceLabel.toUtf8());
+            appendOpackString(payload, "otherDeviceAudioCategory");
+            payload.append(static_cast<char>(0x31));
+            payload.append(static_cast<char>(0x2D));
+            payload.append(static_cast<char>(0x01));
+
+            return buildRelayPacket(targetMac, payload);
+        }
+
+        inline QByteArray createSmartRoutingShowUIPacket(const QString &targetMac)
+        {
+            if (!isValidMac(normalizeMac(targetMac)))
+                return QByteArray();
+
+            QByteArray payload;
+            payload.append(static_cast<char>(0x01));
+            payload.append(static_cast<char>(0xE6));
+            appendOpackString(payload, "SmartRoutingKeyShowNearbyUI");
+            payload.append(static_cast<char>(0x01));
+            appendOpackString(payload, "localscore");
+            payload.append(static_cast<char>(0x31));
+            payload.append(static_cast<char>(0x2D));
+            payload.append(static_cast<char>(0x01));
+            appendOpackString(payload, "reason");
+            appendOpackString(payload, "hijackv2");
+            appendOpackString(payload, "audioRoutingScore");
+            payload.append(static_cast<char>(0xA2));
+            appendOpackString(payload, "audioRoutingSetOwnershipToFalse");
+            payload.append(static_cast<char>(0x01));
+            appendOpackString(payload, "remotescore");
+            payload.append(static_cast<char>(0xA2));
+
+            return buildRelayPacket(targetMac, payload);
+        }
+
+        inline QByteArray createHijackRequestPacket(const QString &targetMac)
+        {
+            if (!isValidMac(normalizeMac(targetMac)))
+                return QByteArray();
+
+            QByteArray payload;
+            payload.append(static_cast<char>(0x01));
+            payload.append(static_cast<char>(0xE5));
+            appendOpackString(payload, "localscore");
+            payload.append(static_cast<char>(0x30));
+            payload.append(static_cast<char>(0x64));
+            appendOpackString(payload, "reason");
+            appendOpackString(payload, "Hijackv2");
+            appendOpackString(payload, "audioRoutingScore");
+            payload.append(static_cast<char>(0x31));
+            payload.append(static_cast<char>(0x2D));
+            payload.append(static_cast<char>(0x01));
+            appendOpackString(payload, "audioRoutingSetOwnershipToFalse");
+            payload.append(static_cast<char>(0x01));
+            appendOpackString(payload, "remotescore");
+            payload.append(static_cast<char>(0xA5));
+
+            return buildRelayPacket(targetMac, payload);
+        }
+
+        inline QByteArray createHijackReversedPacket(const QString &targetMac)
+        {
+            if (!isValidMac(normalizeMac(targetMac)))
+                return QByteArray();
+
+            QByteArray payload;
+            payload.append(static_cast<char>(0x01));
+            payload.append(static_cast<char>(0xE3));
+            appendOpackString(payload, "audioRoutingSetOwnershipToFalse");
+            payload.append(static_cast<char>(0x01));
+            appendOpackString(payload, "audioRoutingShowReverseUI");
+            payload.append(static_cast<char>(0x01));
+            appendOpackString(payload, "reason");
+            appendOpackString(payload, "ReverseBannerTapped");
+
+            return buildRelayPacket(targetMac, payload);
+        }
+
+        inline std::optional<QList<ConnectedDevice>> parseConnectedDevices(const QByteArray &data)
+        {
+            if (!data.startsWith(CONNECTED_DEVICES_HEADER) || data.size() < 9)
+                return std::nullopt;
+
+            const int deviceCount = static_cast<quint8>(data.at(8));
+            QList<ConnectedDevice> devices;
+            devices.reserve(deviceCount);
+
+            int offset = 9;
+            for (int i = 0; i < deviceCount; ++i)
+            {
+                if (offset + 8 > data.size())
+                    break;
+
+                ConnectedDevice dev;
+                dev.mac = bytesToMac(data, offset, false);
+                dev.info1 = static_cast<quint8>(data.at(offset + 6));
+                dev.info2 = static_cast<quint8>(data.at(offset + 7));
+                devices.append(dev);
+                offset += 8;
+            }
+            return devices;
+        }
+
+        inline std::optional<AudioSource> parseAudioSource(const QByteArray &data)
+        {
+            if (!data.startsWith(AUDIO_SOURCE_HEADER) || data.size() < 13)
+                return std::nullopt;
+
+            const quint8 typeByte = static_cast<quint8>(data.at(12));
+            AudioSourceType type = AudioSourceType::None;
+            if (typeByte == 0x00)
+                type = AudioSourceType::None;
+            else if (typeByte == 0x01)
+                type = AudioSourceType::Call;
+            else if (typeByte == 0x02)
+                type = AudioSourceType::Media;
+            else
+                return std::nullopt;
+
+            AudioSource source;
+            source.mac = bytesToMac(data, 6, true);
+            source.type = type;
+            return source;
+        }
+
+        inline QString extractOpackBtName(const QByteArray &data)
+        {
+            const QByteArray marker("btName");
+            const int idx = data.indexOf(marker);
+            if (idx < 0)
+                return QString();
+
+            const int tagPos = idx + marker.size();
+            if (tagPos >= data.size())
+                return QString();
+
+            const quint8 tag = static_cast<quint8>(data.at(tagPos));
+            int strLen = -1;
+            int strPos = -1;
+            if (tag >= 0x40 && tag <= 0x60)
+            {
+                strLen = tag - 0x40;
+                strPos = tagPos + 1;
+            }
+            else if (tag == 0x61 && tagPos + 1 < data.size())
+            {
+                strLen = static_cast<quint8>(data.at(tagPos + 1));
+                strPos = tagPos + 2;
+            }
+
+            if (strLen > 0 && strPos >= 0 && strPos + strLen <= data.size())
+            {
+                return QString::fromUtf8(data.mid(strPos, strLen)).trimmed();
+            }
+            return QString();
+        }
+
+        inline std::optional<SmartRoutingResponse> parseSmartRoutingResponse(const QByteArray &data)
+        {
+            if (!data.startsWith(RESPONSE_HEADER) || data.size() < 14)
+                return std::nullopt;
+
+            SmartRoutingResponse resp;
+            resp.senderMac = bytesToMac(data, 6, true);
+
+            const QByteArray payloadBytes = data.mid(12);
+            const QString payloadText = QString::fromLatin1(payloadBytes);
+
+            resp.detectedDeviceType = extractOpackBtName(payloadBytes);
+            if (resp.detectedDeviceType.isEmpty())
+            {
+                if (payloadText.contains(QStringLiteral("iPhone")))
+                    resp.detectedDeviceType = QStringLiteral("iPhone");
+                else if (payloadText.contains(QStringLiteral("iPad")))
+                    resp.detectedDeviceType = QStringLiteral("iPad");
+                else if (payloadText.contains(QStringLiteral("Mac")))
+                    resp.detectedDeviceType = QStringLiteral("Mac");
+                else if (payloadText.contains(QStringLiteral("Watch")))
+                    resp.detectedDeviceType = QStringLiteral("Apple Watch");
+                else if (payloadText.contains(QStringLiteral("Linux")))
+                    resp.detectedDeviceType = QStringLiteral("Linux");
+                else if (payloadText.contains(QStringLiteral("Android")))
+                    resp.detectedDeviceType = QStringLiteral("Android");
+            }
+
+            resp.setOwnershipToFalse = payloadText.contains(QStringLiteral("SetOwnershipToFalse"));
+            resp.reverseBannerTapped = payloadText.contains(QStringLiteral("ReverseBannerTapped"));
+            resp.showNearbyUI = payloadText.contains(QStringLiteral("ShowNearbyUI"));
+            return resp;
+        }
     }
 
     // Phone Communication Packets

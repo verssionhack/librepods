@@ -16,6 +16,7 @@ public:
     ~BluetoothMonitor();
 
     bool checkAlreadyConnectedDevices();
+    QString getDefaultAdapterAddress();
 
 signals:
     void deviceConnected(const QString &macAddress, const QString &deviceName);
