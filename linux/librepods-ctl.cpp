@@ -12,8 +12,11 @@ int main(int argc, char *argv[]) {
                             << "  noise:anc           Enable Active Noise Cancellation\n"
                             << "  noise:transparency  Enable Transparency mode\n"
                             << "  noise:adaptive      Enable Adaptive mode\n"
+                            << "  ca:on               Enable Conversational Awareness\n"
+                            << "  ca:off              Disable Conversational Awareness\n"
                             << "  takeover            Switch AirPods audio to this PC\n"
-                            << "  reverse             Reclaim AirPods audio after reverse switch\n";
+                            << "  reverse             Reclaim AirPods audio after reverse switch\n"
+                            << "  popup               Show the AirPods battery/case popup\n";
         return 1;
     }
 

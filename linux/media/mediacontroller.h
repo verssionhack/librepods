@@ -48,6 +48,8 @@ public:
   void play();
   void pause();
   void pauseAllMedia();
+  void nextTrack();
+  void previousTrack();
   MediaState getCurrentMediaState() const;
 
 Q_SIGNALS:

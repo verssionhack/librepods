@@ -509,6 +509,66 @@ void MediaController::pauseAllMedia()
   }
 }
 
+void MediaController::nextTrack()
+{
+  QDBusConnection bus = QDBusConnection::sessionBus();
+  QStringList services = bus.interface()->registeredServiceNames().value();
+  QString target;
+  for (const QString &service : services)
+  {
+    if (!service.startsWith("org.mpris.MediaPlayer2.") ||
+        service.startsWith("org.mpris.MediaPlayer2.kdeconnect.mpris_"))
+      continue;
+
+    QDBusInterface iface(service, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", bus);
+    if (!iface.isValid())
+      continue;
+    if (iface.property("PlaybackStatus").toString() == "Playing")
+    {
+      target = service;
+      break;
+    }
+    if (target.isEmpty())
+      target = service;
+  }
+  if (!target.isEmpty())
+  {
+    QDBusInterface iface(target, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", bus);
+    iface.call("Next");
+    LOG_INFO("Sent Next track command to: " << target);
+  }
+}
+
+void MediaController::previousTrack()
+{
+  QDBusConnection bus = QDBusConnection::sessionBus();
+  QStringList services = bus.interface()->registeredServiceNames().value();
+  QString target;
+  for (const QString &service : services)
+  {
+    if (!service.startsWith("org.mpris.MediaPlayer2.") ||
+        service.startsWith("org.mpris.MediaPlayer2.kdeconnect.mpris_"))
+      continue;
+
+    QDBusInterface iface(service, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", bus);
+    if (!iface.isValid())
+      continue;
+    if (iface.property("PlaybackStatus").toString() == "Playing")
+    {
+      target = service;
+      break;
+    }
+    if (target.isEmpty())
+      target = service;
+  }
+  if (!target.isEmpty())
+  {
+    QDBusInterface iface(target, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", bus);
+    iface.call("Previous");
+    LOG_INFO("Sent Previous track command to: " << target);
+  }
+}
+
 MediaController::~MediaController() {
 }
 

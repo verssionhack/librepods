@@ -53,6 +53,7 @@ qt_add_qml_module(librepods
     VERSION 1.0
     QML_FILES
         Main.qml
+        CasePopup.qml
         BatteryIndicator.qml
         SegmentedControl.qml
         PodColumn.qml
@@ -119,10 +120,14 @@ if(BUILD_TESTING)
         tests/test_smartrouting.cpp
         smartroutingcontroller.cpp
         smartroutingcontroller.h
+        ble/blemanager.cpp
+        ble/blemanager.h
+        ble/bleutils.cpp
+        ble/bleutils.h
         airpods_packets.h
         logger.h
     )
     target_include_directories(test_smartrouting PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(test_smartrouting PRIVATE Qt6::Core)
+    target_link_libraries(test_smartrouting PRIVATE Qt6::Core Qt6::Bluetooth OpenSSL::SSL OpenSSL::Crypto)
     add_test(NAME test_smartrouting COMMAND test_smartrouting)
 endif()

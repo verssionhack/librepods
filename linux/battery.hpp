@@ -217,6 +217,29 @@ public:
         return true;
     }
 
+    // Fallback battery update from unencrypted BLE nibbles when encrypted payload/key is unavailable
+    void updateFromBleFallback(
+        int leftLevel, bool leftCharging,
+        int rightLevel, bool rightCharging,
+        int caseLevel, bool caseCharging,
+        bool isLeftPodPrimary)
+    {
+        if (leftLevel >= 0)
+            states[Component::Left] = {static_cast<quint8>(qBound(0, leftLevel, 100)),
+                                       leftCharging ? BatteryStatus::Charging : BatteryStatus::Discharging};
+        if (rightLevel >= 0)
+            states[Component::Right] = {static_cast<quint8>(qBound(0, rightLevel, 100)),
+                                        rightCharging ? BatteryStatus::Charging : BatteryStatus::Discharging};
+        if (caseLevel >= 0)
+            states[Component::Case] = {static_cast<quint8>(qBound(0, caseLevel, 100)),
+                                       caseCharging ? BatteryStatus::Charging : BatteryStatus::Discharging};
+
+        primaryPod = isLeftPodPrimary ? Component::Left : Component::Right;
+        secondaryPod = isLeftPodPrimary ? Component::Right : Component::Left;
+        emit batteryStatusChanged();
+        emit primaryChanged();
+    }
+
     // Get the raw state for a component
     BatteryState getState(Component comp) const
     {

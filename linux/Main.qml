@@ -6,12 +6,22 @@ import QtQuick.Controls 2.15
 ApplicationWindow {
     id: mainWindow
     visible: !airPodsTrayApp.hideOnStart
-    width: 400
-    height: 300
+    width: 440
+    height: 400
     title: "LibrePods"
     objectName: "mainWindowObject"
 
     onClosing: mainWindow.visible = false
+
+    CasePopup {
+        id: casePopup
+    }
+
+    Connections {
+        target: airPodsTrayApp
+        function onShowCasePopupRequested() { casePopup.showPopup() }
+        function onHideCasePopupRequested() { casePopup.hidePopup() }
+    }
 
     function reopen(pageToLoad) {
         if (pageToLoad == "settings")
@@ -239,9 +249,27 @@ ApplicationWindow {
                     }
 
                     Switch {
+                        text: qsTr("Show Popup When Opening Case")
+                        checked: airPodsTrayApp.showCasePopup
+                        onToggled: airPodsTrayApp.showCasePopup = checked
+                    }
+
+                    Switch {
+                        text: qsTr("Auto-Connect When Opening Case")
+                        checked: airPodsTrayApp.autoConnectOnCaseOpen
+                        onToggled: airPodsTrayApp.autoConnectOnCaseOpen = checked
+                    }
+
+                    Switch {
+                        text: qsTr("Pause & Release Audio When Case Closes")
+                        checked: airPodsTrayApp.pauseOnCaseClose
+                        onToggled: airPodsTrayApp.pauseOnCaseClose = checked
+                    }
+
+                    Switch {
                         text: qsTr("Auto-Switch with Apple / Multi-Device")
                         checked: airPodsTrayApp.autoSwitchEnabled
-                        onCheckedChanged: {
+                        onToggled: {
                             airPodsTrayApp.autoSwitchEnabled = checked
                         }
                     }
@@ -258,33 +286,226 @@ ApplicationWindow {
                     Switch {
                         text: qsTr("Cross-Device Connectivity with Android")
                         checked: airPodsTrayApp.crossDeviceEnabled
-                        onCheckedChanged: {
+                        onToggled: {
                             airPodsTrayApp.setCrossDeviceEnabled(checked)
                         }
                     }
 
                     Switch {
+                        text: qsTr("Stem Press Track Control (Double: Next, Triple: Prev)")
+                        checked: airPodsTrayApp.stemTrackControlEnabled
+                        onToggled: airPodsTrayApp.stemTrackControlEnabled = checked
+                    }
+
+                    Switch {
                         text: qsTr("Auto-Start on Login")
                         checked: airPodsTrayApp.autoStartManager.autoStartEnabled
-                        onCheckedChanged: airPodsTrayApp.autoStartManager.autoStartEnabled = checked
+                        onToggled: airPodsTrayApp.autoStartManager.autoStartEnabled = checked
                     }
 
                     Switch {
                         text: qsTr("Enable System Notifications")
                         checked: airPodsTrayApp.notificationsEnabled
-                        onCheckedChanged: airPodsTrayApp.notificationsEnabled = checked
+                        onToggled: airPodsTrayApp.notificationsEnabled = checked
                     }
 
-                    Switch {
+                    // --- AirPods Hardware & Accessibility Settings (when connected) ---
+                    Column {
                         visible: airPodsTrayApp.airpodsConnected
-                        text: qsTr("One Bud ANC Mode")
-                        checked: airPodsTrayApp.deviceInfo.oneBudANCMode
-                        onCheckedChanged: airPodsTrayApp.deviceInfo.oneBudANCMode = checked
+                        width: parent.width - 40
+                        spacing: 14
 
-                        ToolTip {
-                            visible: parent.hovered
-                            text: qsTr("Enable ANC when using one AirPod\n(More noise reduction, but uses more battery)")
-                            delay: 500
+                        Label {
+                            text: qsTr("AirPods Audio & Hardware")
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+
+                        Column {
+                            width: parent.width
+                            spacing: 4
+                            Label { text: qsTr("Microphone:") }
+                            ComboBox {
+                                width: parent.width
+                                model: [qsTr("Automatic"), qsTr("Always Right"), qsTr("Always Left")]
+                                currentIndex: airPodsTrayApp.deviceInfo.micMode
+                                onActivated: airPodsTrayApp.setMicMode(currentIndex)
+                            }
+                        }
+
+                        Column {
+                            width: parent.width
+                            spacing: 4
+                            Label { text: qsTr("Call Controls:") }
+                            ComboBox {
+                                width: parent.width
+                                model: [
+                                    qsTr("Press Once: Mute / Press Twice: End Call"),
+                                    qsTr("Press Once: End Call / Press Twice: Mute")
+                                ]
+                                currentIndex: airPodsTrayApp.deviceInfo.callControlsFlipped ? 1 : 0
+                                onActivated: airPodsTrayApp.setCallControlsFlipped(currentIndex === 1)
+                            }
+                        }
+
+                        Column {
+                            width: parent.width
+                            spacing: 4
+                            Label { text: qsTr("Press & Hold Cycles Between:") }
+                            Flow {
+                                width: parent.width
+                                spacing: 8
+                                CheckBox {
+                                    text: qsTr("Off")
+                                    checked: (airPodsTrayApp.deviceInfo.listeningModeCycleMask & 0x01) !== 0
+                                    onClicked: airPodsTrayApp.toggleListeningModeCycleBit(0x01)
+                                }
+                                CheckBox {
+                                    text: qsTr("ANC")
+                                    checked: (airPodsTrayApp.deviceInfo.listeningModeCycleMask & 0x02) !== 0
+                                    onClicked: airPodsTrayApp.toggleListeningModeCycleBit(0x02)
+                                }
+                                CheckBox {
+                                    text: qsTr("Transparency")
+                                    checked: (airPodsTrayApp.deviceInfo.listeningModeCycleMask & 0x04) !== 0
+                                    onClicked: airPodsTrayApp.toggleListeningModeCycleBit(0x04)
+                                }
+                                CheckBox {
+                                    text: qsTr("Adaptive")
+                                    checked: (airPodsTrayApp.deviceInfo.listeningModeCycleMask & 0x08) !== 0
+                                    onClicked: airPodsTrayApp.toggleListeningModeCycleBit(0x08)
+                                }
+                            }
+                        }
+
+                        Switch {
+                            text: qsTr("Personalized Volume")
+                            checked: airPodsTrayApp.deviceInfo.adaptiveVolume
+                            onToggled: airPodsTrayApp.setAdaptiveVolume(checked)
+                        }
+
+                        Switch {
+                            text: qsTr("Loud Sound Reduction")
+                            checked: airPodsTrayApp.deviceInfo.ppeEnabled
+                            onToggled: airPodsTrayApp.setPpeEnabled(checked)
+                        }
+
+                        Switch {
+                            text: qsTr("Allow 'Off' Listening Mode")
+                            checked: airPodsTrayApp.deviceInfo.allowOffOption
+                            onToggled: airPodsTrayApp.setAllowOffOption(checked)
+                        }
+
+                        Switch {
+                            text: qsTr("Pause Media When Falling Asleep")
+                            checked: airPodsTrayApp.deviceInfo.sleepDetection
+                            onToggled: airPodsTrayApp.setSleepDetection(checked)
+                        }
+
+                        Switch {
+                            text: qsTr("Case Charging Sounds")
+                            checked: airPodsTrayApp.deviceInfo.inCaseTone
+                            onToggled: airPodsTrayApp.setInCaseTone(checked)
+                        }
+
+                        Switch {
+                            text: qsTr("Optimized Charge Limit")
+                            checked: airPodsTrayApp.deviceInfo.dynamicEndOfCharge
+                            onToggled: airPodsTrayApp.setDynamicEndOfCharge(checked)
+                        }
+
+                        Switch {
+                            text: qsTr("Hardware Automatic Ear Detection")
+                            checked: airPodsTrayApp.deviceInfo.hwEarDetection
+                            onToggled: airPodsTrayApp.setHwEarDetection(checked)
+                        }
+
+                        Switch {
+                            text: qsTr("Hardware Automatic Connection")
+                            checked: airPodsTrayApp.deviceInfo.hwAutoConnect
+                            onToggled: airPodsTrayApp.setHwAutoConnect(checked)
+                        }
+
+                        Column {
+                            width: parent.width
+                            spacing: 4
+                            Label { text: qsTr("Tone Volume: ") + Math.round(toneSlider.value) + "%" }
+                            Slider {
+                                id: toneSlider
+                                width: parent.width
+                                from: 0
+                                to: 100
+                                stepSize: 1
+                                value: airPodsTrayApp.deviceInfo.toneVolume
+                                onMoved: toneDebounce.restart()
+                                onPressedChanged: if (!pressed) airPodsTrayApp.setToneVolume(Math.round(value))
+                                Timer {
+                                    id: toneDebounce
+                                    interval: 300
+                                    onTriggered: airPodsTrayApp.setToneVolume(Math.round(toneSlider.value))
+                                }
+                            }
+                        }
+
+                        Label {
+                            text: qsTr("Accessibility & Gestures")
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+
+                        Switch {
+                            text: qsTr("One Bud ANC Mode")
+                            checked: airPodsTrayApp.deviceInfo.oneBudANCMode
+                            onToggled: airPodsTrayApp.setOneBudANCMode(checked)
+
+                            ToolTip {
+                                visible: parent.hovered
+                                text: qsTr("Enable ANC when using one AirPod\n(More noise reduction, but uses more battery)")
+                                delay: 500
+                            }
+                        }
+
+                        Column {
+                            width: parent.width
+                            spacing: 4
+                            Label { text: qsTr("Press Speed:") }
+                            ComboBox {
+                                width: parent.width
+                                model: [qsTr("Default"), qsTr("Slower"), qsTr("Slowest")]
+                                currentIndex: airPodsTrayApp.deviceInfo.pressSpeed
+                                onActivated: airPodsTrayApp.setPressSpeed(currentIndex)
+                            }
+                        }
+
+                        Column {
+                            width: parent.width
+                            spacing: 4
+                            Label { text: qsTr("Press & Hold Duration:") }
+                            ComboBox {
+                                width: parent.width
+                                model: [qsTr("Default"), qsTr("Slower"), qsTr("Slowest")]
+                                currentIndex: airPodsTrayApp.deviceInfo.pressHoldDuration
+                                onActivated: airPodsTrayApp.setPressHoldDuration(currentIndex)
+                            }
+                        }
+
+                        Switch {
+                            text: qsTr("Volume Control on Swipe")
+                            checked: airPodsTrayApp.deviceInfo.volumeSwipeEnabled
+                            onToggled: airPodsTrayApp.setVolumeSwipeEnabled(checked)
+                        }
+
+                        Column {
+                            visible: airPodsTrayApp.deviceInfo.volumeSwipeEnabled
+                            width: parent.width
+                            spacing: 4
+                            Label { text: qsTr("Volume Swipe Speed:") }
+                            ComboBox {
+                                width: parent.width
+                                model: [qsTr("Default"), qsTr("Longer"), qsTr("Longest")]
+                                currentIndex: Math.max(0, Math.min(2, airPodsTrayApp.deviceInfo.volumeSwipeSpeed - 1))
+                                onActivated: airPodsTrayApp.setVolumeSwipeSpeed(currentIndex + 1)
+                            }
                         }
                     }
 

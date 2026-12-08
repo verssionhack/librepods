@@ -29,6 +29,23 @@ class DeviceInfo : public QObject
     Q_PROPERTY(QString bluetoothAddress READ bluetoothAddress WRITE setBluetoothAddress NOTIFY bluetoothAddressChanged)
     Q_PROPERTY(QString magicAccIRK READ magicAccIRKHex CONSTANT)
     Q_PROPERTY(QString magicAccEncKey READ magicAccEncKeyHex CONSTANT)
+    Q_PROPERTY(bool lidOpen READ lidOpen WRITE setLidOpen NOTIFY lidOpenChanged)
+    Q_PROPERTY(int micMode READ micMode WRITE setMicMode NOTIFY micModeChanged)
+    Q_PROPERTY(int pressSpeed READ pressSpeed WRITE setPressSpeed NOTIFY pressSpeedChanged)
+    Q_PROPERTY(int pressHoldDuration READ pressHoldDuration WRITE setPressHoldDuration NOTIFY pressHoldDurationChanged)
+    Q_PROPERTY(int listeningModeCycleMask READ listeningModeCycleMask WRITE setListeningModeCycleMask NOTIFY listeningModeCycleMaskChanged)
+    Q_PROPERTY(int toneVolume READ toneVolume WRITE setToneVolume NOTIFY toneVolumeChanged)
+    Q_PROPERTY(bool volumeSwipeEnabled READ volumeSwipeEnabled WRITE setVolumeSwipeEnabled NOTIFY volumeSwipeEnabledChanged)
+    Q_PROPERTY(int volumeSwipeSpeed READ volumeSwipeSpeed WRITE setVolumeSwipeSpeed NOTIFY volumeSwipeSpeedChanged)
+    Q_PROPERTY(bool adaptiveVolume READ adaptiveVolume WRITE setAdaptiveVolume NOTIFY adaptiveVolumeChanged)
+    Q_PROPERTY(bool allowOffOption READ allowOffOption WRITE setAllowOffOption NOTIFY allowOffOptionChanged)
+    Q_PROPERTY(bool sleepDetection READ sleepDetection WRITE setSleepDetection NOTIFY sleepDetectionChanged)
+    Q_PROPERTY(bool inCaseTone READ inCaseTone WRITE setInCaseTone NOTIFY inCaseToneChanged)
+    Q_PROPERTY(bool ppeEnabled READ ppeEnabled WRITE setPpeEnabled NOTIFY ppeEnabledChanged)
+    Q_PROPERTY(bool dynamicEndOfCharge READ dynamicEndOfCharge WRITE setDynamicEndOfCharge NOTIFY dynamicEndOfChargeChanged)
+    Q_PROPERTY(bool callControlsFlipped READ callControlsFlipped WRITE setCallControlsFlipped NOTIFY callControlsFlippedChanged)
+    Q_PROPERTY(bool hwEarDetection READ hwEarDetection WRITE setHwEarDetection NOTIFY hwEarDetectionChanged)
+    Q_PROPERTY(bool hwAutoConnect READ hwAutoConnect WRITE setHwAutoConnect NOTIFY hwAutoConnectChanged)
 
 public:
     explicit DeviceInfo(QObject *parent = nullptr) : QObject(parent), m_battery(new Battery(this)), m_earDetection(new EarDetection(this)) {
@@ -140,9 +157,63 @@ public:
         if (m_bluetoothAddress != address)
         {
             m_bluetoothAddress = address;
+            if (!address.isEmpty())
+                m_savedBluetoothAddress = address;
             emit bluetoothAddressChanged(address);
         }
     }
+    QString savedBluetoothAddress() const { return !m_bluetoothAddress.isEmpty() ? m_bluetoothAddress : m_savedBluetoothAddress; }
+
+    bool lidOpen() const { return m_lidOpen; }
+    void setLidOpen(bool open) { if (m_lidOpen != open) { m_lidOpen = open; emit lidOpenChanged(open); } }
+
+    int micMode() const { return m_micMode; }
+    void setMicMode(int mode) { if (m_micMode != mode) { m_micMode = mode; emit micModeChanged(mode); } }
+
+    int pressSpeed() const { return m_pressSpeed; }
+    void setPressSpeed(int speed) { if (m_pressSpeed != speed) { m_pressSpeed = speed; emit pressSpeedChanged(speed); } }
+
+    int pressHoldDuration() const { return m_pressHoldDuration; }
+    void setPressHoldDuration(int duration) { if (m_pressHoldDuration != duration) { m_pressHoldDuration = duration; emit pressHoldDurationChanged(duration); } }
+
+    int listeningModeCycleMask() const { return m_listeningModeCycleMask; }
+    void setListeningModeCycleMask(int mask) { if (m_listeningModeCycleMask != mask) { m_listeningModeCycleMask = mask; emit listeningModeCycleMaskChanged(mask); } }
+
+    int toneVolume() const { return m_toneVolume; }
+    void setToneVolume(int vol) { if (m_toneVolume != vol) { m_toneVolume = vol; emit toneVolumeChanged(vol); } }
+
+    bool volumeSwipeEnabled() const { return m_volumeSwipeEnabled; }
+    void setVolumeSwipeEnabled(bool enabled) { if (m_volumeSwipeEnabled != enabled) { m_volumeSwipeEnabled = enabled; emit volumeSwipeEnabledChanged(enabled); } }
+
+    int volumeSwipeSpeed() const { return m_volumeSwipeSpeed; }
+    void setVolumeSwipeSpeed(int speed) { if (m_volumeSwipeSpeed != speed) { m_volumeSwipeSpeed = speed; emit volumeSwipeSpeedChanged(speed); } }
+
+    bool adaptiveVolume() const { return m_adaptiveVolume; }
+    void setAdaptiveVolume(bool enabled) { if (m_adaptiveVolume != enabled) { m_adaptiveVolume = enabled; emit adaptiveVolumeChanged(enabled); } }
+
+    bool allowOffOption() const { return m_allowOffOption; }
+    void setAllowOffOption(bool enabled) { if (m_allowOffOption != enabled) { m_allowOffOption = enabled; emit allowOffOptionChanged(enabled); } }
+
+    bool sleepDetection() const { return m_sleepDetection; }
+    void setSleepDetection(bool enabled) { if (m_sleepDetection != enabled) { m_sleepDetection = enabled; emit sleepDetectionChanged(enabled); } }
+
+    bool inCaseTone() const { return m_inCaseTone; }
+    void setInCaseTone(bool enabled) { if (m_inCaseTone != enabled) { m_inCaseTone = enabled; emit inCaseToneChanged(enabled); } }
+
+    bool ppeEnabled() const { return m_ppeEnabled; }
+    void setPpeEnabled(bool enabled) { if (m_ppeEnabled != enabled) { m_ppeEnabled = enabled; emit ppeEnabledChanged(enabled); } }
+
+    bool dynamicEndOfCharge() const { return m_dynamicEndOfCharge; }
+    void setDynamicEndOfCharge(bool enabled) { if (m_dynamicEndOfCharge != enabled) { m_dynamicEndOfCharge = enabled; emit dynamicEndOfChargeChanged(enabled); } }
+
+    bool callControlsFlipped() const { return m_callControlsFlipped; }
+    void setCallControlsFlipped(bool flipped) { if (m_callControlsFlipped != flipped) { m_callControlsFlipped = flipped; emit callControlsFlippedChanged(flipped); } }
+
+    bool hwEarDetection() const { return m_hwEarDetection; }
+    void setHwEarDetection(bool enabled) { if (m_hwEarDetection != enabled) { m_hwEarDetection = enabled; emit hwEarDetectionChanged(enabled); } }
+
+    bool hwAutoConnect() const { return m_hwAutoConnect; }
+    void setHwAutoConnect(bool enabled) { if (m_hwAutoConnect != enabled) { m_hwAutoConnect = enabled; emit hwAutoConnectChanged(enabled); } }
 
     QString podIcon() const { return getModelIcon(model()).first; }
     QString caseIcon() const { return getModelIcon(model()).second; }
@@ -181,6 +252,8 @@ public:
         settings.setValue("magicAccIRK", magicAccIRK());
         settings.setValue("magicAccEncKey", magicAccEncKey());
         settings.setValue("hearingAidEnabled", hearingAidEnabled());
+        if (!savedBluetoothAddress().isEmpty())
+            settings.setValue("bluetoothAddress", savedBluetoothAddress());
         settings.endGroup();
     }
     void loadFromSettings(const QSettings &settings)
@@ -190,6 +263,7 @@ public:
         setMagicAccIRK(settings.value("DeviceInfo/magicAccIRK", QByteArray()).toByteArray());
         setMagicAccEncKey(settings.value("DeviceInfo/magicAccEncKey", QByteArray()).toByteArray());
         setHearingAidEnabled(settings.value("DeviceInfo/hearingAidEnabled", false).toBool());
+        m_savedBluetoothAddress = settings.value("DeviceInfo/bluetoothAddress", "").toString();
     }
 
     void updateBatteryStatus()
@@ -217,6 +291,23 @@ signals:
     void oneBudANCModeChanged(bool enabled);
     void modelChanged();
     void bluetoothAddressChanged(const QString &address);
+    void lidOpenChanged(bool open);
+    void micModeChanged(int mode);
+    void pressSpeedChanged(int speed);
+    void pressHoldDurationChanged(int duration);
+    void listeningModeCycleMaskChanged(int mask);
+    void toneVolumeChanged(int vol);
+    void volumeSwipeEnabledChanged(bool enabled);
+    void volumeSwipeSpeedChanged(int speed);
+    void adaptiveVolumeChanged(bool enabled);
+    void allowOffOptionChanged(bool enabled);
+    void sleepDetectionChanged(bool enabled);
+    void inCaseToneChanged(bool enabled);
+    void ppeEnabledChanged(bool enabled);
+    void dynamicEndOfChargeChanged(bool enabled);
+    void callControlsFlippedChanged(bool flipped);
+    void hwEarDetectionChanged(bool enabled);
+    void hwAutoConnectChanged(bool enabled);
 
 private:
     QString m_batteryStatus;
@@ -233,5 +324,23 @@ private:
     QString m_modelNumber;
     QString m_manufacturer;
     QString m_bluetoothAddress;
+    QString m_savedBluetoothAddress;
     EarDetection *m_earDetection;
+    bool m_lidOpen = false;
+    int m_micMode = 0;
+    int m_pressSpeed = 0;
+    int m_pressHoldDuration = 0;
+    int m_listeningModeCycleMask = 0x0E;
+    int m_toneVolume = 75;
+    bool m_volumeSwipeEnabled = true;
+    int m_volumeSwipeSpeed = 1;
+    bool m_adaptiveVolume = false;
+    bool m_allowOffOption = true;
+    bool m_sleepDetection = false;
+    bool m_inCaseTone = true;
+    bool m_ppeEnabled = false;
+    bool m_dynamicEndOfCharge = false;
+    bool m_callControlsFlipped = false;
+    bool m_hwEarDetection = true;
+    bool m_hwAutoConnect = true;
 };

@@ -3,9 +3,12 @@
 
 #include <QObject>
 #include <QBluetoothDeviceDiscoveryAgent>
+#include <QBluetoothDeviceInfo>
 #include <QMap>
+#include <QSet>
 #include <QString>
 #include <QDateTime>
+#include <optional>
 #include "enums.h"
 
 class QTimer;
@@ -74,16 +77,37 @@ public:
     void stopScan();
     bool isScanning() const;
 
+    void setIrk(const QByteArray &irk);
+    bool isLidOpen() const { return m_currentLidOpen.value_or(false); }
+
+    static std::optional<BleInfo> parseProximityData(
+        const QString &address,
+        const QString &name,
+        const QByteArray &manufacturerData);
+
 private slots:
     void onDeviceDiscovered(const QBluetoothDeviceInfo &info);
+    void onDeviceUpdated(const QBluetoothDeviceInfo &info, QBluetoothDeviceInfo::Fields updatedFields);
     void onScanFinished();
     void onErrorOccurred(QBluetoothDeviceDiscoveryAgent::Error error);
+    void checkLidTimeout();
 
 signals:
     void deviceFound(const BleInfo &device);
+    void lidStateChanged(bool lidOpen, const BleInfo &latestDevice);
 
 private:
+    void processDeviceInfo(const QBluetoothDeviceInfo &info);
+
     QBluetoothDeviceDiscoveryAgent *discoveryAgent;
+    QTimer *m_lidTimeoutTimer = nullptr;
+    QByteArray m_irk;
+    QSet<QString> m_verifiedAddresses;
+    std::optional<bool> m_currentLidOpen;
+    BleInfo m_lastVerifiedDevice;
+    qint64 m_lastVerifiedBroadcastMs = 0;
+
+    static constexpr qint64 LID_CLOSE_TIMEOUT_MS = 2500;
 };
 
 #endif // BLEMANAGER_H

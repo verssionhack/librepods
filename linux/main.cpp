@@ -55,6 +55,10 @@ class AirPodsTrayApp : public QObject {
     Q_PROPERTY(bool hasOtherConnectedDevices READ hasOtherConnectedDevices NOTIFY smartRoutingStateChanged)
     Q_PROPERTY(QString otherConnectedDevicesSummary READ otherConnectedDevicesSummary NOTIFY smartRoutingStateChanged)
     Q_PROPERTY(bool vendorIdSpoofed READ vendorIdSpoofed CONSTANT)
+    Q_PROPERTY(bool showCasePopup READ showCasePopup WRITE setShowCasePopup NOTIFY showCasePopupChanged)
+    Q_PROPERTY(bool autoConnectOnCaseOpen READ autoConnectOnCaseOpen WRITE setAutoConnectOnCaseOpen NOTIFY autoConnectOnCaseOpenChanged)
+    Q_PROPERTY(bool pauseOnCaseClose READ pauseOnCaseClose WRITE setPauseOnCaseClose NOTIFY pauseOnCaseCloseChanged)
+    Q_PROPERTY(bool stemTrackControlEnabled READ stemTrackControlEnabled WRITE setStemTrackControlEnabled NOTIFY stemTrackControlEnabledChanged)
 
 public:
     AirPodsTrayApp(bool debugMode, bool hideOnStart, QQmlApplicationEngine *parent = nullptr)
@@ -100,6 +104,7 @@ public:
         connect(monitor, &BluetoothMonitor::deviceDisconnected, this, &AirPodsTrayApp::bluezDeviceDisconnected);
 
         connect(m_bleManager, &BleManager::deviceFound, this, &AirPodsTrayApp::bleDeviceFound);
+        connect(m_bleManager, &BleManager::lidStateChanged, this, &AirPodsTrayApp::onLidStateChanged);
         connect(m_deviceInfo->getBattery(), &Battery::primaryChanged, this, &AirPodsTrayApp::primaryChanged);
         connect(m_systemSleepMonitor, &SystemSleepMonitor::systemGoingToSleep, this, &AirPodsTrayApp::onSystemGoingToSleep);
         connect(m_systemSleepMonitor, &SystemSleepMonitor::systemWakingUp, this, &AirPodsTrayApp::onSystemWakingUp);
@@ -107,6 +112,10 @@ public:
         // Load settings
         CrossDevice.isEnabled = loadCrossDeviceEnabled();
         m_smartRouting->setEnabled(loadAutoSwitchEnabled());
+        m_showCasePopup = loadShowCasePopup();
+        m_autoConnectOnCaseOpen = loadAutoConnectOnCaseOpen();
+        m_pauseOnCaseClose = loadPauseOnCaseClose();
+        m_stemTrackControlEnabled = loadStemTrackControlEnabled();
         setEarDetectionBehavior(loadEarDetectionSettings());
         setRetryAttempts(loadRetryAttempts());
 
@@ -190,6 +199,10 @@ public:
     bool hasOtherConnectedDevices() const { return m_smartRouting->hasOtherConnectedDevices(); }
     QString otherConnectedDevicesSummary() const { return m_smartRouting->otherConnectedDevicesSummary(); }
     bool vendorIdSpoofed() const { return m_vendorIdSpoofed; }
+    bool showCasePopup() const { return m_showCasePopup; }
+    bool autoConnectOnCaseOpen() const { return m_autoConnectOnCaseOpen; }
+    bool pauseOnCaseClose() const { return m_pauseOnCaseClose; }
+    bool stemTrackControlEnabled() const { return m_stemTrackControlEnabled; }
 
 private:
     bool debugMode;
@@ -446,6 +459,213 @@ public slots:
         emit autoSwitchEnabledChanged(enabled);
     }
 
+    void setShowCasePopup(bool enabled)
+    {
+        if (m_showCasePopup == enabled) return;
+        m_showCasePopup = enabled;
+        m_settings->setValue("case/showPopup", enabled);
+        emit showCasePopupChanged(enabled);
+    }
+
+    void setAutoConnectOnCaseOpen(bool enabled)
+    {
+        if (m_autoConnectOnCaseOpen == enabled) return;
+        m_autoConnectOnCaseOpen = enabled;
+        m_settings->setValue("case/autoConnectOnOpen", enabled);
+        emit autoConnectOnCaseOpenChanged(enabled);
+    }
+
+    void setPauseOnCaseClose(bool enabled)
+    {
+        if (m_pauseOnCaseClose == enabled) return;
+        m_pauseOnCaseClose = enabled;
+        m_settings->setValue("case/pauseOnClose", enabled);
+        emit pauseOnCaseCloseChanged(enabled);
+    }
+
+    void setStemTrackControlEnabled(bool enabled)
+    {
+        if (m_stemTrackControlEnabled == enabled) return;
+        m_stemTrackControlEnabled = enabled;
+        m_settings->setValue("controls/stemTrackControl", enabled);
+        emit stemTrackControlEnabledChanged(enabled);
+        if (areAirpodsConnected())
+        {
+            writePacketToSocket(
+                AirPodsPackets::StemConfig::getPacket(enabled ? 0x06 : 0x00),
+                "Stem config packet written: ");
+        }
+    }
+
+    void setMicMode(int mode)
+    {
+        mode = qBound(0, mode, 2);
+        if (m_deviceInfo->micMode() == mode) return;
+        writePacketToSocket(AirPodsPackets::MicMode::getPacket(static_cast<quint8>(mode)), "Mic mode packet written: ");
+        m_deviceInfo->setMicMode(mode);
+    }
+
+    void setPressSpeed(int speed)
+    {
+        speed = qBound(0, speed, 2);
+        if (m_deviceInfo->pressSpeed() == speed) return;
+        writePacketToSocket(AirPodsPackets::DoubleClickInterval::getPacket(static_cast<quint8>(speed)), "Press speed packet written: ");
+        m_deviceInfo->setPressSpeed(speed);
+    }
+
+    void setPressHoldDuration(int duration)
+    {
+        duration = qBound(0, duration, 2);
+        if (m_deviceInfo->pressHoldDuration() == duration) return;
+        writePacketToSocket(AirPodsPackets::ClickHoldInterval::getPacket(static_cast<quint8>(duration)), "Press & hold duration packet written: ");
+        m_deviceInfo->setPressHoldDuration(duration);
+    }
+
+    void toggleListeningModeCycleBit(int bit)
+    {
+        int current = m_deviceInfo->listeningModeCycleMask();
+        int next = (current & bit) ? (current & ~bit) : (current | bit);
+        int enabledCount = ((next & 0x01) ? 1 : 0) + ((next & 0x02) ? 1 : 0) +
+                           ((next & 0x04) ? 1 : 0) + ((next & 0x08) ? 1 : 0);
+        if (enabledCount < 2)
+        {
+            LOG_WARN("At least 2 listening modes must remain enabled for Press & Hold cycle");
+            return;
+        }
+        writePacketToSocket(AirPodsPackets::ListeningModeConfigs::getPacket(static_cast<quint8>(next)), "Listening mode cycle config written: ");
+        m_deviceInfo->setListeningModeCycleMask(next);
+    }
+
+    void setToneVolume(int volume)
+    {
+        volume = qBound(0, volume, 100);
+        if (m_deviceInfo->toneVolume() == volume) return;
+        writePacketToSocket(AirPodsPackets::ChimeVolume::getPacket(static_cast<quint8>(volume)), "Tone volume packet written: ");
+        m_deviceInfo->setToneVolume(volume);
+    }
+
+    void setVolumeSwipeEnabled(bool enabled)
+    {
+        if (m_deviceInfo->volumeSwipeEnabled() == enabled) return;
+        writePacketToSocket(
+            enabled ? AirPodsPackets::VolumeSwipe::ENABLED : AirPodsPackets::VolumeSwipe::DISABLED,
+            "Volume swipe mode packet written: ");
+        m_deviceInfo->setVolumeSwipeEnabled(enabled);
+    }
+
+    void setVolumeSwipeSpeed(int speed)
+    {
+        speed = qBound(1, speed, 3);
+        if (m_deviceInfo->volumeSwipeSpeed() == speed) return;
+        writePacketToSocket(AirPodsPackets::VolumeSwipe::getIntervalPacket(static_cast<quint8>(speed)), "Volume swipe speed packet written: ");
+        m_deviceInfo->setVolumeSwipeSpeed(speed);
+    }
+
+    void setAdaptiveVolume(bool enabled)
+    {
+        if (m_deviceInfo->adaptiveVolume() == enabled) return;
+        writePacketToSocket(
+            enabled ? AirPodsPackets::AdaptiveVolume::ENABLED : AirPodsPackets::AdaptiveVolume::DISABLED,
+            "Adaptive volume packet written: ");
+        m_deviceInfo->setAdaptiveVolume(enabled);
+    }
+
+    void setAllowOffOption(bool enabled)
+    {
+        if (m_deviceInfo->allowOffOption() == enabled) return;
+        writePacketToSocket(
+            enabled ? AirPodsPackets::AllowOffOption::ENABLED : AirPodsPackets::AllowOffOption::DISABLED,
+            "Allow Off listening mode packet written: ");
+        m_deviceInfo->setAllowOffOption(enabled);
+    }
+
+    void setSleepDetection(bool enabled)
+    {
+        if (m_deviceInfo->sleepDetection() == enabled) return;
+        writePacketToSocket(
+            enabled ? AirPodsPackets::SleepDetection::ENABLED : AirPodsPackets::SleepDetection::DISABLED,
+            "Sleep detection packet written: ");
+        m_deviceInfo->setSleepDetection(enabled);
+    }
+
+    void setInCaseTone(bool enabled)
+    {
+        if (m_deviceInfo->inCaseTone() == enabled) return;
+        writePacketToSocket(
+            enabled ? AirPodsPackets::InCaseTone::ENABLED : AirPodsPackets::InCaseTone::DISABLED,
+            "In-case tone packet written: ");
+        m_deviceInfo->setInCaseTone(enabled);
+    }
+
+    void setPpeEnabled(bool enabled)
+    {
+        if (m_deviceInfo->ppeEnabled() == enabled) return;
+        writePacketToSocket(
+            enabled ? AirPodsPackets::PpeToggle::ENABLED : AirPodsPackets::PpeToggle::DISABLED,
+            "Loud sound reduction (PPE) packet written: ");
+        m_deviceInfo->setPpeEnabled(enabled);
+    }
+
+    void setDynamicEndOfCharge(bool enabled)
+    {
+        if (m_deviceInfo->dynamicEndOfCharge() == enabled) return;
+        writePacketToSocket(
+            enabled ? AirPodsPackets::DynamicEndOfCharge::ENABLED : AirPodsPackets::DynamicEndOfCharge::DISABLED,
+            "Optimized charge limit packet written: ");
+        m_deviceInfo->setDynamicEndOfCharge(enabled);
+    }
+
+    void setCallControlsFlipped(bool flipped)
+    {
+        if (m_deviceInfo->callControlsFlipped() == flipped) return;
+        writePacketToSocket(
+            AirPodsPackets::CallManagement::getPacket(flipped),
+            "Call management config packet written: ");
+        m_deviceInfo->setCallControlsFlipped(flipped);
+    }
+
+    void setHwEarDetection(bool enabled)
+    {
+        if (m_deviceInfo->hwEarDetection() == enabled) return;
+        writePacketToSocket(
+            enabled ? AirPodsPackets::EarDetectionConfig::ENABLED : AirPodsPackets::EarDetectionConfig::DISABLED,
+            "Hardware ear detection packet written: ");
+        m_deviceInfo->setHwEarDetection(enabled);
+    }
+
+    void setHwAutoConnect(bool enabled)
+    {
+        if (m_deviceInfo->hwAutoConnect() == enabled) return;
+        writePacketToSocket(
+            enabled ? AirPodsPackets::AutomaticConnectionConfig::ENABLED : AirPodsPackets::AutomaticConnectionConfig::DISABLED,
+            "Automatic connection config packet written: ");
+        m_deviceInfo->setHwAutoConnect(enabled);
+    }
+
+    void connectSavedAirPods()
+    {
+        const QString addr = m_deviceInfo->savedBluetoothAddress();
+        if (addr.isEmpty())
+        {
+            LOG_WARN("No saved AirPods Bluetooth address available to connect");
+            return;
+        }
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - m_lastAutoConnectAttemptMs < 5000)
+        {
+            LOG_DEBUG("Skipping duplicate connect attempt within 5s cooldown");
+            return;
+        }
+        m_lastAutoConnectAttemptMs = now;
+        LOG_INFO("Connecting to saved AirPods asynchronously via bluetoothctl: " << addr);
+        QProcess::startDetached(QStringLiteral("bluetoothctl"), QStringList{QStringLiteral("connect"), addr});
+    }
+
+    void triggerCasePopup()
+    {
+        emit showCasePopupRequested();
+    }
+
     void takeOverAudio(bool reverse = false)
     {
         if (areAirpodsConnected())
@@ -510,6 +730,11 @@ public slots:
 
     bool loadAutoSwitchEnabled() const { return m_settings->value("smartrouting/enabled", true).toBool(); }
     void saveAutoSwitchEnabled(bool enabled) { m_settings->setValue("smartrouting/enabled", enabled); }
+
+    bool loadShowCasePopup() const { return m_settings->value("case/showPopup", true).toBool(); }
+    bool loadAutoConnectOnCaseOpen() const { return m_settings->value("case/autoConnectOnOpen", true).toBool(); }
+    bool loadPauseOnCaseClose() const { return m_settings->value("case/pauseOnClose", true).toBool(); }
+    bool loadStemTrackControlEnabled() const { return m_settings->value("controls/stemTrackControl", false).toBool(); }
 
     int loadEarDetectionSettings() { return m_settings->value("earDetection/setting", MediaController::EarDetectionBehavior::PauseWhenOneRemoved).toInt(); }
     void saveEarDetectionSettings() { m_settings->setValue("earDetection/setting", mediaController->getEarDetectionBehavior()); }
@@ -826,6 +1051,7 @@ private slots:
             // Store the keys
             m_deviceInfo->setMagicAccIRK(keys.magicAccIRK);
             m_deviceInfo->setMagicAccEncKey(keys.magicAccEncKey);
+            m_bleManager->setIrk(keys.magicAccIRK);
             m_deviceInfo->saveToSettings(*m_settings);
         }
         // Get CA state
@@ -878,13 +1104,13 @@ private slots:
         {
             parseMetadata(data);
             initiateMagicPairing();
+            m_deviceInfo->saveToSettings(*m_settings);
             mediaController->setConnectedDeviceMacAddress(m_deviceInfo->bluetoothAddress().replace(":", "_"));
             if (m_deviceInfo->getEarDetection()->oneOrMorePodsInEar() &&
                 m_smartRouting->shouldActivateAudioOnEarDetection()) // AirPods get added as output device only after this
             {
                 mediaController->activateA2dpProfile();
             }
-            m_bleManager->stopScan();
             emit airPodsStatusChanged();
         }
         else if (data.startsWith(AirPodsPackets::OneBudANCMode::HEADER)) {
@@ -892,6 +1118,90 @@ private slots:
             {
                 m_deviceInfo->setOneBudANCMode(value.value());
                 LOG_INFO("One Bud ANC mode received: " << m_deviceInfo->oneBudANCMode());
+            }
+        }
+        else if (data.startsWith(AirPodsPackets::AdaptiveNoise::HEADER)) {
+            if (auto level = AirPodsPackets::AdaptiveNoise::parseLevel(data))
+            {
+                m_deviceInfo->setAdaptiveNoiseLevel(level.value());
+            }
+        }
+        else if (data.startsWith(AirPodsPackets::MicMode::HEADER)) {
+            if (auto mode = AirPodsPackets::MicMode::parseMode(data))
+                m_deviceInfo->setMicMode(mode.value());
+        }
+        else if (data.startsWith(AirPodsPackets::DoubleClickInterval::HEADER)) {
+            if (auto val = AirPodsPackets::DoubleClickInterval::parseValue(data))
+                m_deviceInfo->setPressSpeed(val.value());
+        }
+        else if (data.startsWith(AirPodsPackets::ClickHoldInterval::HEADER)) {
+            if (auto val = AirPodsPackets::ClickHoldInterval::parseValue(data))
+                m_deviceInfo->setPressHoldDuration(val.value());
+        }
+        else if (data.startsWith(AirPodsPackets::ListeningModeConfigs::HEADER)) {
+            if (auto mask = AirPodsPackets::ListeningModeConfigs::parseBitmask(data))
+                m_deviceInfo->setListeningModeCycleMask(mask.value());
+        }
+        else if (data.startsWith(AirPodsPackets::ChimeVolume::HEADER)) {
+            if (auto vol = AirPodsPackets::ChimeVolume::parseVolume(data))
+                m_deviceInfo->setToneVolume(vol.value());
+        }
+        else if (data.startsWith(AirPodsPackets::VolumeSwipe::HEADER)) {
+            if (auto enabled = AirPodsPackets::VolumeSwipe::parseState(data))
+                m_deviceInfo->setVolumeSwipeEnabled(enabled.value());
+        }
+        else if (data.startsWith(AirPodsPackets::VolumeSwipe::INTERVAL_HEADER)) {
+            if (auto speed = AirPodsPackets::VolumeSwipe::parseInterval(data))
+                m_deviceInfo->setVolumeSwipeSpeed(speed.value());
+        }
+        else if (data.startsWith(AirPodsPackets::AdaptiveVolume::HEADER)) {
+            if (auto enabled = AirPodsPackets::AdaptiveVolume::parseState(data))
+                m_deviceInfo->setAdaptiveVolume(enabled.value());
+        }
+        else if (data.startsWith(AirPodsPackets::AllowOffOption::HEADER)) {
+            if (auto enabled = AirPodsPackets::AllowOffOption::parseState(data))
+                m_deviceInfo->setAllowOffOption(enabled.value());
+        }
+        else if (data.startsWith(AirPodsPackets::SleepDetection::HEADER)) {
+            if (auto enabled = AirPodsPackets::SleepDetection::parseState(data))
+                m_deviceInfo->setSleepDetection(enabled.value());
+        }
+        else if (data.startsWith(AirPodsPackets::InCaseTone::HEADER)) {
+            if (auto enabled = AirPodsPackets::InCaseTone::parseState(data))
+                m_deviceInfo->setInCaseTone(enabled.value());
+        }
+        else if (data.startsWith(AirPodsPackets::PpeToggle::HEADER)) {
+            if (auto enabled = AirPodsPackets::PpeToggle::parseState(data))
+                m_deviceInfo->setPpeEnabled(enabled.value());
+        }
+        else if (data.startsWith(AirPodsPackets::DynamicEndOfCharge::HEADER)) {
+            if (auto enabled = AirPodsPackets::DynamicEndOfCharge::parseState(data))
+                m_deviceInfo->setDynamicEndOfCharge(enabled.value());
+        }
+        else if (data.startsWith(AirPodsPackets::CallManagement::HEADER)) {
+            if (auto flipped = AirPodsPackets::CallManagement::parseFlipped(data))
+                m_deviceInfo->setCallControlsFlipped(flipped.value());
+        }
+        else if (data.startsWith(AirPodsPackets::EarDetectionConfig::HEADER)) {
+            if (auto enabled = AirPodsPackets::EarDetectionConfig::parseState(data))
+                m_deviceInfo->setHwEarDetection(enabled.value());
+        }
+        else if (data.startsWith(AirPodsPackets::AutomaticConnectionConfig::HEADER)) {
+            if (auto enabled = AirPodsPackets::AutomaticConnectionConfig::parseState(data))
+                m_deviceInfo->setHwAutoConnect(enabled.value());
+        }
+        else if (data.startsWith(AirPodsPackets::StemPress::HEADER)) {
+            if (auto ev = AirPodsPackets::StemPress::parsePacket(data))
+            {
+                LOG_INFO("Received Stem Press: type=" << static_cast<int>(ev->pressType)
+                         << " bud=" << static_cast<int>(ev->bud));
+                if (m_stemTrackControlEnabled)
+                {
+                    if (ev->pressType == AirPodsPackets::StemPress::PressType::DoublePress)
+                        mediaController->nextTrack();
+                    else if (ev->pressType == AirPodsPackets::StemPress::PressType::TriplePress)
+                        mediaController->previousTrack();
+                }
             }
         }
         else
@@ -905,6 +1215,11 @@ private slots:
         m_notificationsRequested = true;
         writePacketToSocket(AirPodsPackets::Connection::REQUEST_NOTIFICATIONS, "Request notifications packet written: ");
         writePacketToSocket(AirPodsPackets::Connection::HOST_CAPABILITIES, "Host capabilities packet written: ");
+
+        if (m_stemTrackControlEnabled)
+        {
+            writePacketToSocket(AirPodsPackets::StemConfig::getPacket(0x06), "Stem config packet written: ");
+        }
 
         QTimer::singleShot(2000, this, [this]() {
             if (areAirpodsConnected() && m_deviceInfo->batteryStatus().isEmpty()) {
@@ -1029,13 +1344,70 @@ private slots:
         QMetaObject::invokeMethod(this, "handlePhonePacket", Qt::QueuedConnection, Q_ARG(QByteArray, data));
     }
 
+    void applyBleDeviceUpdate(const BleInfo &device)
+    {
+        if (device.modelName != AirPodsModel::Unknown)
+            m_deviceInfo->setModel(device.modelName);
+
+        bool updatedBattery = false;
+        if (!device.encryptedPayload.isEmpty() && m_deviceInfo->magicAccEncKey().size() == 16)
+        {
+            auto decrypted = BLEUtils::decryptLastBytes(device.encryptedPayload, m_deviceInfo->magicAccEncKey());
+            updatedBattery = m_deviceInfo->getBattery()->parseEncryptedPacket(
+                decrypted, device.primaryLeft, device.isThisPodInTheCase, isModelHeadset(m_deviceInfo->model()));
+        }
+        if (!updatedBattery && !areAirpodsConnected())
+        {
+            m_deviceInfo->getBattery()->updateFromBleFallback(
+                device.leftPodBattery, device.leftCharging,
+                device.rightPodBattery, device.rightCharging,
+                device.caseBattery, device.caseCharging,
+                device.primaryLeft);
+        }
+
+        if (!areAirpodsConnected())
+        {
+            m_deviceInfo->getEarDetection()->overrideEarDetectionStatus(device.isPrimaryInEar, device.isSecondaryInEar);
+            m_deviceInfo->updateBatteryStatus();
+        }
+    }
+
     void bleDeviceFound(const BleInfo &device)
     {
-        if (BLEUtils::isValidIrkRpa(m_deviceInfo->magicAccIRK(), device.address)) {
-            m_deviceInfo->setModel(device.modelName);
-            auto decryptet = BLEUtils::decryptLastBytes(device.encryptedPayload, m_deviceInfo->magicAccEncKey());
-            m_deviceInfo->getBattery()->parseEncryptedPacket(decryptet, device.primaryLeft, device.isThisPodInTheCase, isModelHeadset(m_deviceInfo->model()));
-            m_deviceInfo->getEarDetection()->overrideEarDetectionStatus(device.isPrimaryInEar, device.isSecondaryInEar);
+        if (BLEUtils::isValidIrkRpa(m_deviceInfo->magicAccIRK(), device.address))
+        {
+            applyBleDeviceUpdate(device);
+        }
+    }
+
+    void onLidStateChanged(bool lidOpen, const BleInfo &device)
+    {
+        LOG_INFO("Handling case lid transition: " << (lidOpen ? "OPEN" : "CLOSED")
+                 << " (bothInCase=" << device.areBothPodsInCase
+                 << ", connState=" << static_cast<int>(device.connectionState) << ")");
+        m_deviceInfo->setLidOpen(lidOpen);
+        applyBleDeviceUpdate(device);
+
+        if (lidOpen)
+        {
+            if (m_showCasePopup)
+            {
+                emit showCasePopupRequested();
+            }
+            if (m_autoConnectOnCaseOpen && !areAirpodsConnected())
+            {
+                connectSavedAirPods();
+            }
+        }
+        else
+        {
+            emit hideCasePopupRequested();
+            if (m_pauseOnCaseClose && device.areBothPodsInCase && areAirpodsConnected())
+            {
+                LOG_INFO("Case closed with both AirPods inside; pausing media and releasing A2DP immediately");
+                mediaController->pause();
+                mediaController->removeAudioOutputDevice();
+            }
         }
     }
 
@@ -1106,9 +1478,8 @@ public:
         connectToPhone();
 
         m_deviceInfo->loadFromSettings(*m_settings);
-        if (!areAirpodsConnected()) {
-            m_bleManager->startScan();
-        }
+        m_bleManager->setIrk(m_deviceInfo->magicAccIRK());
+        m_bleManager->startScan();
     }
 
     void loadMainModule() {
@@ -1134,6 +1505,12 @@ signals:
     void hearingAidEnabledChanged(bool enabled);
     void autoSwitchEnabledChanged(bool enabled);
     void smartRoutingStateChanged();
+    void showCasePopupChanged(bool enabled);
+    void autoConnectOnCaseOpenChanged(bool enabled);
+    void pauseOnCaseCloseChanged(bool enabled);
+    void stemTrackControlEnabledChanged(bool enabled);
+    void showCasePopupRequested();
+    void hideCasePopupRequested();
 
 private:
     QBluetoothSocket *socket = nullptr;
@@ -1155,6 +1532,11 @@ private:
     QQueue<QPair<QByteArray, QString>> m_txQueue;
     bool m_notificationsRequested = false;
     bool m_vendorIdSpoofed = false;
+    bool m_showCasePopup = true;
+    bool m_autoConnectOnCaseOpen = true;
+    bool m_pauseOnCaseClose = true;
+    bool m_stemTrackControlEnabled = false;
+    qint64 m_lastAutoConnectAttemptMs = 0;
     QString m_phoneMacStatus;
 };
 
@@ -1271,11 +1653,20 @@ int main(int argc, char *argv[]) {
             else if (msg == "noise:adaptive") {
                 trayApp->setNoiseControlModeInt(3);
             }
+            else if (msg == "ca:on") {
+                trayApp->setConversationalAwareness(true);
+            }
+            else if (msg == "ca:off") {
+                trayApp->setConversationalAwareness(false);
+            }
             else if (msg == "takeover") {
                 trayApp->takeOverAudio(false);
             }
             else if (msg == "reverse") {
                 trayApp->takeOverAudio(true);
+            }
+            else if (msg == "popup") {
+                trayApp->triggerCasePopup();
             }
             else
             {

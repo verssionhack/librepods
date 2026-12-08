@@ -64,7 +64,7 @@ namespace AirPodsPackets
         inline std::optional<bool> parseState(const QByteArray &data) { return Type::parseState(data); }
     }
 
-    // Volume Swipe (partial - still needs custom interval function)
+    // Volume Swipe
     namespace VolumeSwipe
     {
         using Type = BasicControlCommand<0x25>;
@@ -73,10 +73,16 @@ namespace AirPodsPackets
         static const QByteArray HEADER = Type::HEADER;
         inline std::optional<bool> parseState(const QByteArray &data) { return Type::parseState(data); }
 
-        // Keep custom interval function
+        static const QByteArray INTERVAL_HEADER = ControlCommand::HEADER + static_cast<char>(0x23);
         static QByteArray getIntervalPacket(quint8 interval)
         {
             return ControlCommand::createCommand(0x23, interval);
+        }
+        inline std::optional<quint8> parseInterval(const QByteArray &data)
+        {
+            if (!data.startsWith(INTERVAL_HEADER) || data.size() < INTERVAL_HEADER.size() + 1)
+                return std::nullopt;
+            return static_cast<quint8>(data.at(INTERVAL_HEADER.size()));
         }
     }
 
@@ -147,6 +153,205 @@ namespace AirPodsPackets
         static const QByteArray DISABLED = Type::DISABLED;
         static const QByteArray HEADER = Type::HEADER;
         inline std::optional<bool> parseState(const QByteArray &data) { return Type::parseState(data); }
+    }
+
+    // Microphone Mode (0x01: 0=Auto, 1=Right, 2=Left)
+    namespace MicMode
+    {
+        static const QByteArray HEADER = ControlCommand::HEADER + static_cast<char>(0x01);
+        inline QByteArray getPacket(quint8 mode) { return ControlCommand::createCommand(0x01, mode); }
+        inline std::optional<quint8> parseMode(const QByteArray &data)
+        {
+            if (!data.startsWith(HEADER) || data.size() < HEADER.size() + 1)
+                return std::nullopt;
+            quint8 v = static_cast<quint8>(data.at(HEADER.size()));
+            return (v <= 2) ? std::optional<quint8>(v) : std::nullopt;
+        }
+    }
+
+    // Hardware Ear Detection Config (0x0A)
+    namespace EarDetectionConfig
+    {
+        using Type = BasicControlCommand<0x0A>;
+        static const QByteArray ENABLED = Type::ENABLED;
+        static const QByteArray DISABLED = Type::DISABLED;
+        static const QByteArray HEADER = Type::HEADER;
+        inline std::optional<bool> parseState(const QByteArray &data) { return Type::parseState(data); }
+    }
+
+    // Press Speed / Double-Click Interval (0x17: 0=Default, 1=Slower, 2=Slowest)
+    namespace DoubleClickInterval
+    {
+        static const QByteArray HEADER = ControlCommand::HEADER + static_cast<char>(0x17);
+        inline QByteArray getPacket(quint8 interval) { return ControlCommand::createCommand(0x17, interval); }
+        inline std::optional<quint8> parseValue(const QByteArray &data)
+        {
+            if (!data.startsWith(HEADER) || data.size() < HEADER.size() + 1)
+                return std::nullopt;
+            quint8 v = static_cast<quint8>(data.at(HEADER.size()));
+            return (v <= 2) ? std::optional<quint8>(v) : std::nullopt;
+        }
+    }
+
+    // Press & Hold Duration / Click-Hold Interval (0x18: 0=Default, 1=Slower, 2=Slowest)
+    namespace ClickHoldInterval
+    {
+        static const QByteArray HEADER = ControlCommand::HEADER + static_cast<char>(0x18);
+        inline QByteArray getPacket(quint8 interval) { return ControlCommand::createCommand(0x18, interval); }
+        inline std::optional<quint8> parseValue(const QByteArray &data)
+        {
+            if (!data.startsWith(HEADER) || data.size() < HEADER.size() + 1)
+                return std::nullopt;
+            quint8 v = static_cast<quint8>(data.at(HEADER.size()));
+            return (v <= 2) ? std::optional<quint8>(v) : std::nullopt;
+        }
+    }
+
+    // Listening Mode Cycle Bitmask (0x1A: Off=0x01, ANC=0x02, Transparency=0x04, Adaptive=0x08)
+    namespace ListeningModeConfigs
+    {
+        static const QByteArray HEADER = ControlCommand::HEADER + static_cast<char>(0x1A);
+        inline QByteArray getPacket(quint8 bitmask) { return ControlCommand::createCommand(0x1A, bitmask); }
+        inline std::optional<quint8> parseBitmask(const QByteArray &data)
+        {
+            if (!data.startsWith(HEADER) || data.size() < HEADER.size() + 1)
+                return std::nullopt;
+            return static_cast<quint8>(data.at(HEADER.size()));
+        }
+    }
+
+    // Tone / Chime Volume (0x1F: [0..100, 0x50])
+    namespace ChimeVolume
+    {
+        static const QByteArray HEADER = ControlCommand::HEADER + static_cast<char>(0x1F);
+        inline QByteArray getPacket(quint8 volume) { return ControlCommand::createCommand(0x1F, qBound<quint8>(0, volume, 100), 0x50); }
+        inline std::optional<quint8> parseVolume(const QByteArray &data)
+        {
+            if (!data.startsWith(HEADER) || data.size() < HEADER.size() + 1)
+                return std::nullopt;
+            quint8 v = static_cast<quint8>(data.at(HEADER.size()));
+            return (v <= 100) ? std::optional<quint8>(v) : std::nullopt;
+        }
+    }
+
+    // Automatic Connection Hardware Config (0x20)
+    namespace AutomaticConnectionConfig
+    {
+        using Type = BasicControlCommand<0x20>;
+        static const QByteArray ENABLED = Type::ENABLED;
+        static const QByteArray DISABLED = Type::DISABLED;
+        static const QByteArray HEADER = Type::HEADER;
+        inline std::optional<bool> parseState(const QByteArray &data) { return Type::parseState(data); }
+    }
+
+    // Call Management Config (0x24: [0x00, 0x02] = flipped (press twice mute / once hang up), [0x00, 0x03] = default)
+    namespace CallManagement
+    {
+        static const QByteArray HEADER = ControlCommand::HEADER + static_cast<char>(0x24);
+        static const QByteArray DEFAULT_ORDER = ControlCommand::createCommand(0x24, 0x00, 0x03);
+        static const QByteArray FLIPPED_ORDER = ControlCommand::createCommand(0x24, 0x00, 0x02);
+        inline QByteArray getPacket(bool flipped) { return flipped ? FLIPPED_ORDER : DEFAULT_ORDER; }
+        inline std::optional<bool> parseFlipped(const QByteArray &data)
+        {
+            if (!data.startsWith(HEADER) || data.size() < HEADER.size() + 2)
+                return std::nullopt;
+            quint8 b2 = static_cast<quint8>(data.at(HEADER.size() + 1));
+            if (b2 == 0x02) return true;
+            if (b2 == 0x03) return false;
+            return std::nullopt;
+        }
+    }
+
+    // In-Case Charging Sounds / Tone (0x31)
+    namespace InCaseTone
+    {
+        using Type = BasicControlCommand<0x31>;
+        static const QByteArray ENABLED = Type::ENABLED;
+        static const QByteArray DISABLED = Type::DISABLED;
+        static const QByteArray HEADER = Type::HEADER;
+        inline std::optional<bool> parseState(const QByteArray &data) { return Type::parseState(data); }
+    }
+
+    // Sleep Detection / Pause When Falling Asleep (0x35)
+    namespace SleepDetection
+    {
+        using Type = BasicControlCommand<0x35>;
+        static const QByteArray ENABLED = Type::ENABLED;
+        static const QByteArray DISABLED = Type::DISABLED;
+        static const QByteArray HEADER = Type::HEADER;
+        inline std::optional<bool> parseState(const QByteArray &data) { return Type::parseState(data); }
+    }
+
+    // Loud Sound Reduction / Workspace Use PPE Toggle (0x37)
+    namespace PpeToggle
+    {
+        using Type = BasicControlCommand<0x37>;
+        static const QByteArray ENABLED = Type::ENABLED;
+        static const QByteArray DISABLED = Type::DISABLED;
+        static const QByteArray HEADER = Type::HEADER;
+        inline std::optional<bool> parseState(const QByteArray &data) { return Type::parseState(data); }
+    }
+
+    // Stem Raw Gesture Config (0x39: single=0x01, double=0x02, triple=0x04, long=0x08)
+    namespace StemConfig
+    {
+        static const QByteArray HEADER = ControlCommand::HEADER + static_cast<char>(0x39);
+        inline QByteArray getPacket(quint8 bitmask) { return ControlCommand::createCommand(0x39, bitmask); }
+        inline std::optional<quint8> parseBitmask(const QByteArray &data)
+        {
+            if (!data.startsWith(HEADER) || data.size() < HEADER.size() + 1)
+                return std::nullopt;
+            return static_cast<quint8>(data.at(HEADER.size()));
+        }
+    }
+
+    // Dynamic End of Charge / Optimized Charge Limit (0x3B)
+    namespace DynamicEndOfCharge
+    {
+        using Type = BasicControlCommand<0x3B>;
+        static const QByteArray ENABLED = Type::ENABLED;
+        static const QByteArray DISABLED = Type::DISABLED;
+        static const QByteArray HEADER = Type::HEADER;
+        inline std::optional<bool> parseState(const QByteArray &data) { return Type::parseState(data); }
+    }
+
+    // Incoming Stem Press Notification (Opcode 0x19)
+    namespace StemPress
+    {
+        static const QByteArray HEADER = QByteArray::fromHex("040004001900");
+
+        enum class PressType : quint8
+        {
+            SinglePress = 0x05,
+            DoublePress = 0x06,
+            TriplePress = 0x07,
+            LongPress = 0x08
+        };
+
+        enum class Bud : quint8
+        {
+            Left = 0x01,
+            Right = 0x02
+        };
+
+        struct Event
+        {
+            PressType pressType;
+            Bud bud;
+        };
+
+        inline std::optional<Event> parsePacket(const QByteArray &data)
+        {
+            if (!data.startsWith(HEADER) || data.size() < 8)
+                return std::nullopt;
+            quint8 pressByte = static_cast<quint8>(data.at(6));
+            quint8 budByte = static_cast<quint8>(data.at(7));
+            if (pressByte < 0x05 || pressByte > 0x08)
+                return std::nullopt;
+            if (budByte != 0x01 && budByte != 0x02)
+                return std::nullopt;
+            return Event{static_cast<PressType>(pressByte), static_cast<Bud>(budByte)};
+        }
     }
 
     // Connection Packets
@@ -579,6 +784,14 @@ namespace AirPodsPackets
         inline QByteArray getPacket(int level)
         {
             return HEADER + static_cast<char>(level) + QByteArray::fromHex("000000");
+        }
+
+        inline std::optional<int> parseLevel(const QByteArray &data)
+        {
+            if (!data.startsWith(HEADER) || data.size() < HEADER.size() + 1)
+                return std::nullopt;
+            int level = static_cast<quint8>(data.at(HEADER.size()));
+            return (level <= 100) ? std::optional<int>(level) : std::nullopt;
         }
     }
 

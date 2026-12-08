@@ -36,6 +36,9 @@ A native Linux application to control your AirPods, with support for:
    - Supports setting the values for left and right hearing aids (this is not a hearing test! you need to have an audiogram to set the values)
 - Seamless handoff between Android and Linux
 - Automatic multi-device switching with iOS / iPadOS / macOS (via Apple AACP Smart Routing / TiPi, requires Apple VendorID spoofing)
+- Responsive case open/close detection via BLE (floating battery popup, auto-connect on case open, instant pause & audio release on case close)
+- Stem press track control (double-press next track, triple-press previous track)
+- AirPods hardware & accessibility settings (microphone side, call controls, press & hold cycle modes, press speed, hold duration, volume swipe & speed, tone volume, personalized volume, loud sound reduction, sleep detection, case charging sounds, optimized charge limit, allow Off mode)
 
 ## Prerequisites
 
@@ -171,8 +174,10 @@ librepods-ctl
 | `noise:anc` | Enable Active Noise Cancellation |
 | `noise:transparency` | Enable Transparency mode |
 | `noise:adaptive` | Enable Adaptive mode |
+| `ca:on` / `ca:off` | Enable / disable Conversational Awareness |
 | `takeover` | Switch AirPods audio to this PC |
 | `reverse` | Reclaim AirPods audio after a reverse switch |
+| `popup` | Show the AirPods case/battery popup |
 
 ### Multi-Device Auto-Switching with iOS / macOS
 

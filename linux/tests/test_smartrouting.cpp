@@ -8,6 +8,7 @@
 #include <iostream>
 
 #include "airpods_packets.h"
+#include "ble/blemanager.h"
 #include "logger.h"
 #include "smartroutingcontroller.h"
 
@@ -146,6 +147,47 @@ static int testPacketBuildersAndParsers()
     const QList<QByteArray> splitAck = Parse::splitAacpPackets(ackAndData);
     CHECK(splitAck.size() == 2, "splitAacpPackets should split HANDSHAKE_ACK + data packet");
     CHECK(splitAck.at(1) == OwnsConnection::RELEASE, "split packet after ack mismatch");
+
+    // 7. New AACP hardware & accessibility control commands + StemPress
+    CHECK(MicMode::parseMode(MicMode::getPacket(2)) == std::optional<quint8>(2), "MicMode roundtrip failed");
+    CHECK(DoubleClickInterval::parseValue(DoubleClickInterval::getPacket(1)) == std::optional<quint8>(1), "DoubleClickInterval roundtrip failed");
+    CHECK(ClickHoldInterval::parseValue(ClickHoldInterval::getPacket(2)) == std::optional<quint8>(2), "ClickHoldInterval roundtrip failed");
+    CHECK(ListeningModeConfigs::parseBitmask(ListeningModeConfigs::getPacket(0x0F)) == std::optional<quint8>(0x0F), "ListeningModeConfigs roundtrip failed");
+    CHECK(ChimeVolume::parseVolume(ChimeVolume::getPacket(75)) == std::optional<quint8>(75), "ChimeVolume roundtrip failed");
+    CHECK(VolumeSwipe::parseInterval(VolumeSwipe::getIntervalPacket(2)) == std::optional<quint8>(2), "VolumeSwipe interval roundtrip failed");
+    CHECK(CallManagement::parseFlipped(CallManagement::getPacket(true)) == std::optional<bool>(true), "CallManagement flipped roundtrip failed");
+    CHECK(CallManagement::parseFlipped(CallManagement::getPacket(false)) == std::optional<bool>(false), "CallManagement default roundtrip failed");
+    CHECK(SleepDetection::parseState(SleepDetection::ENABLED) == std::optional<bool>(true), "SleepDetection roundtrip failed");
+    CHECK(InCaseTone::parseState(InCaseTone::DISABLED) == std::optional<bool>(false), "InCaseTone roundtrip failed");
+    CHECK(PpeToggle::parseState(PpeToggle::ENABLED) == std::optional<bool>(true), "PpeToggle roundtrip failed");
+    CHECK(DynamicEndOfCharge::parseState(DynamicEndOfCharge::ENABLED) == std::optional<bool>(true), "DynamicEndOfCharge roundtrip failed");
+    CHECK(StemConfig::parseBitmask(StemConfig::getPacket(0x06)) == std::optional<quint8>(0x06), "StemConfig roundtrip failed");
+    CHECK(AdaptiveNoise::parseLevel(AdaptiveNoise::getPacket(65)) == std::optional<int>(65), "AdaptiveNoise parseLevel failed");
+
+    auto stemEv = StemPress::parsePacket(QByteArray::fromHex("0400040019000602"));
+    CHECK(stemEv.has_value(), "StemPress parse failed");
+    CHECK(stemEv->pressType == StemPress::PressType::DoublePress, "StemPress DoublePress mismatch");
+    CHECK(stemEv->bud == StemPress::Bud::Right, "StemPress Right bud mismatch");
+
+    // 8. BLE Proximity Pairing case lid OPEN vs CLOSED parsing
+    // AirPods Pro 2 USB-C (0x2420), paired=0x01, status=0x64 (thisInCase|primaryLeft|bothInCase),
+    // podsBattery=0x98 (L=80%, R=90%), flagsAndCase=0x7A (L+R+Case charging, case=100%), lid=0x01 (open), color=0x00, conn=0x00
+    QByteArray bleOpen = QByteArray::fromHex("071901242064987a010000") + QByteArray(16, '\0');
+    auto parsedOpen = BleManager::parseProximityData("AA:BB:CC:DD:EE:FF", "AirPods Pro", bleOpen);
+    CHECK(parsedOpen.has_value(), "BLE lid open packet should parse");
+    CHECK(parsedOpen->modelName == AirpodsTrayApp::Enums::AirPodsModel::AirPodsPro2USBC, "BLE model should be AirPodsPro2USBC");
+    CHECK(parsedOpen->lidState == BleInfo::LidState::OPEN, "BLE lid bit 3 == 0 should be OPEN");
+    CHECK(parsedOpen->leftPodBattery == 80 && parsedOpen->rightPodBattery == 90 && parsedOpen->caseBattery == 100,
+          "BLE nibble batteries mismatch");
+    CHECK(parsedOpen->leftCharging && parsedOpen->rightCharging && parsedOpen->caseCharging,
+          "BLE charging flags mismatch");
+
+    // Same packet with lid bit 3 set (0x09) -> CLOSED
+    QByteArray bleClosed = QByteArray::fromHex("071901242064987a090000") + QByteArray(16, '\0');
+    auto parsedClosed = BleManager::parseProximityData("AA:BB:CC:DD:EE:FF", "AirPods Pro", bleClosed);
+    CHECK(parsedClosed.has_value(), "BLE lid closed packet should parse");
+    CHECK(parsedClosed->lidState == BleInfo::LidState::CLOSED, "BLE lid bit 3 == 1 should be CLOSED");
+    CHECK(parsedClosed->areBothPodsInCase, "BLE bothPodsInCase flag mismatch");
 
     return 0;
 }
