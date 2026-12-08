@@ -180,6 +180,8 @@ librepods-ctl
 | `reverse` | Reclaim AirPods audio after a reverse switch |
 | `popup` | Show the AirPods case/battery popup |
 | `cap:<75-100>` | Set Loud Sound Cap (PPE Cap Level `0x38`) in dB |
+| `status` | Print one-line status for XFCE GenMon / panels / scripts |
+| `status:json` | Print JSON status for Waybar / Polybar / custom bars |
 
 ### Multi-Device Auto-Switching with iOS / macOS
 

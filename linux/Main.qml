@@ -65,8 +65,13 @@ ApplicationWindow {
         source: "qrc:/icons/assets/fonts/SF-Symbols-6.ttf"
     }
 
-    RowLayout {
+    ColumnLayout {
         anchors.fill: parent
+        spacing: 0
+
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
         spacing: 0
 
         // ============================================================
@@ -1168,6 +1173,22 @@ ApplicationWindow {
                             title: qsTr("Application")
 
                             MacSettingRow {
+                                title: qsTr("Status Bar Display")
+                                subtitle: qsTr("What to show on the system tray / panel status icon")
+                                MacComboBox {
+                                    width: 175
+                                    model: [
+                                        qsTr("Auto (Battery + dB Alert)"),
+                                        qsTr("Battery Percentage"),
+                                        qsTr("Live Sound Level (dB)"),
+                                        qsTr("Icon Only")
+                                    ]
+                                    currentIndex: airPodsTrayApp.statusBarMode
+                                    onActivated: airPodsTrayApp.statusBarMode = currentIndex
+                                }
+                            }
+
+                            MacSettingRow {
                                 title: qsTr("Start at Login")
                                 MacSwitch {
                                     checked: airPodsTrayApp.autoStartManager.autoStartEnabled
@@ -1203,6 +1224,110 @@ ApplicationWindow {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+        // Hairline Horizontal Divider above macOS Window Status Bar
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: mainWindow.separatorColor
+        }
+
+        // ============================================================
+        // macOS Bottom Window Status Bar
+        // ============================================================
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 28
+            color: mainWindow.sidebarBg
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 12
+
+                // Connection status
+                RowLayout {
+                    spacing: 6
+                    Rectangle {
+                        width: 7
+                        height: 7
+                        radius: 3.5
+                        color: airPodsTrayApp.airpodsConnected ? "#30D158" : "#8E8E93"
+                    }
+                    Label {
+                        text: airPodsTrayApp.airpodsConnected
+                              ? ((airPodsTrayApp.deviceInfo.deviceName !== "" ? airPodsTrayApp.deviceInfo.deviceName : qsTr("AirPods"))
+                                 + " · " + (airPodsTrayApp.ownsConnection ? qsTr("Active") : qsTr("Other Device")))
+                              : qsTr("Disconnected")
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        color: mainWindow.textPrimary
+                    }
+                }
+
+                // Battery compact readout
+                Label {
+                    visible: airPodsTrayApp.deviceInfo.batteryStatus !== ""
+                    text: airPodsTrayApp.deviceInfo.batteryStatus
+                    font.pixelSize: 11
+                    color: mainWindow.textSecondary
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+
+                Item {
+                    visible: airPodsTrayApp.deviceInfo.batteryStatus === ""
+                    Layout.fillWidth: true
+                }
+
+                // Active Noise Control mode pill
+                Label {
+                    visible: airPodsTrayApp.airpodsConnected
+                    text: {
+                        var m = airPodsTrayApp.deviceInfo.noiseControlMode
+                        if (m === 1) return qsTr("ANC")
+                        if (m === 2) return qsTr("Transparency")
+                        if (m === 3) return qsTr("Adaptive")
+                        return qsTr("Off")
+                    }
+                    font.pixelSize: 11
+                    font.weight: Font.Medium
+                    color: {
+                        var m = airPodsTrayApp.deviceInfo.noiseControlMode
+                        if (m === 1) return "#0A84FF"
+                        if (m === 2) return "#30D158"
+                        if (m === 3) return "#BF5AF2"
+                        return mainWindow.textSecondary
+                    }
+                }
+
+                // Live dB SPL indicator pill
+                Rectangle {
+                    visible: airPodsTrayApp.airpodsConnected
+                    readonly property string cat: airPodsTrayApp.soundLevelMonitor.levelCategory
+                    readonly property color col: cat === "High" ? "#FF453A"
+                                               : (cat === "Loud" ? "#FF9F0A"
+                                               : (cat === "OK" ? "#30D158" : "#8E8E93"))
+                    height: 18
+                    width: statusBarSplText.implicitWidth + 12
+                    radius: 9
+                    color: Qt.rgba(col.r, col.g, col.b, 0.16)
+
+                    Label {
+                        id: statusBarSplText
+                        anchors.centerIn: parent
+                        text: airPodsTrayApp.soundLevelMonitor.currentDb > 0
+                              ? (airPodsTrayApp.soundLevelMonitor.currentDb + " dB · " + parent.cat)
+                              : qsTr("— dB")
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                        color: parent.col
                     }
                 }
             }

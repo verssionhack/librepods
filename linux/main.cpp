@@ -18,6 +18,8 @@
 #include <QStandardPaths>
 #include <QQueue>
 #include <QPair>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include "airpods_packets.h"
 #include "logger.h"
@@ -62,6 +64,7 @@ class AirPodsTrayApp : public QObject {
     Q_PROPERTY(bool stemTrackControlEnabled READ stemTrackControlEnabled WRITE setStemTrackControlEnabled NOTIFY stemTrackControlEnabledChanged)
     Q_PROPERTY(SoundLevelMonitor *soundLevelMonitor READ soundLevelMonitor CONSTANT)
     Q_PROPERTY(bool hardwareSplEnabled READ hardwareSplEnabled WRITE setHardwareSplEnabled NOTIFY hardwareSplEnabledChanged)
+    Q_PROPERTY(int statusBarMode READ statusBarMode WRITE setStatusBarMode NOTIFY statusBarModeChanged)
 
 public:
     AirPodsTrayApp(bool debugMode, bool hideOnStart, QQmlApplicationEngine *parent = nullptr)
@@ -87,15 +90,27 @@ public:
         // Initialize tray icon and connect signals
         trayManager = new TrayIconManager(this);
         trayManager->setNotificationsEnabled(loadNotificationsEnabled());
+        trayManager->setStatusBarMode(m_settings->value("ui/statusBarMode", TrayIconManager::AutoMode).toInt());
         connect(trayManager, &TrayIconManager::trayClicked, this, &AirPodsTrayApp::onTrayIconActivated);
         connect(trayManager, &TrayIconManager::openApp, this, &AirPodsTrayApp::onOpenApp);
         connect(trayManager, &TrayIconManager::openSettings, this, &AirPodsTrayApp::onOpenSettings);
         connect(trayManager, &TrayIconManager::noiseControlChanged, this, &AirPodsTrayApp::setNoiseControlMode);
         connect(trayManager, &TrayIconManager::conversationalAwarenessToggled, this, &AirPodsTrayApp::setConversationalAwareness);
         connect(trayManager, &TrayIconManager::takeOverAudioRequested, this, [this]() { takeOverAudio(false); });
+        connect(trayManager, &TrayIconManager::statusBarModeChanged, this, [this](int mode) {
+            m_settings->setValue("ui/statusBarMode", mode);
+            emit statusBarModeChanged(mode);
+        });
         connect(m_deviceInfo, &DeviceInfo::batteryStatusChanged, trayManager, &TrayIconManager::updateBatteryStatus);
+        connect(m_deviceInfo->getBattery(), &Battery::batteryStatusChanged, this, [this]() {
+            Battery *b = m_deviceInfo->getBattery();
+            trayManager->updateChargingState(b->isLeftPodCharging() || b->isRightPodCharging() || b->isHeadsetCharging());
+        });
         connect(m_deviceInfo, &DeviceInfo::noiseControlModeChanged, trayManager, &TrayIconManager::updateNoiseControlState);
         connect(m_deviceInfo, &DeviceInfo::conversationalAwarenessChanged, trayManager, &TrayIconManager::updateConversationalAwareness);
+        connect(m_deviceInfo, &DeviceInfo::deviceNameChanged, this, &AirPodsTrayApp::syncTrayConnectionStatus);
+        connect(this, &AirPodsTrayApp::airPodsStatusChanged, this, &AirPodsTrayApp::syncTrayConnectionStatus);
+        connect(this, &AirPodsTrayApp::smartRoutingStateChanged, this, &AirPodsTrayApp::syncTrayConnectionStatus);
         connect(trayManager, &TrayIconManager::notificationsEnabledChanged, this, &AirPodsTrayApp::saveNotificationsEnabled);
         connect(trayManager, &TrayIconManager::notificationsEnabledChanged, this, &AirPodsTrayApp::notificationsEnabledChanged);
 
@@ -131,6 +146,12 @@ public:
         connect(m_soundLevelMonitor, &SoundLevelMonitor::limitVolumeRequested, this, [this](int targetVol) {
             LOG_INFO("Loud sound cap exceeded; nudging AirPods sink volume to " << targetVol << "%");
             mediaController->setAirPodsSinkVolume(targetVol);
+        });
+        connect(m_soundLevelMonitor, &SoundLevelMonitor::levelChanged, this, [this]() {
+            trayManager->updateSoundLevel(
+                m_soundLevelMonitor->currentDb(),
+                m_soundLevelMonitor->levelCategory(),
+                m_soundLevelMonitor->capLevelDb());
         });
 
         m_splSyncTimer->setInterval(750);
@@ -226,6 +247,65 @@ public:
     bool stemTrackControlEnabled() const { return m_stemTrackControlEnabled; }
     SoundLevelMonitor *soundLevelMonitor() const { return m_soundLevelMonitor; }
     bool hardwareSplEnabled() const { return m_hardwareSplEnabled; }
+    int statusBarMode() const { return trayManager->statusBarMode(); }
+    void setStatusBarMode(int mode) { trayManager->setStatusBarMode(mode); }
+
+    QString formatStatusLine() const
+    {
+        if (!areAirpodsConnected())
+        {
+            return m_deviceInfo->batteryStatus().isEmpty()
+                       ? QStringLiteral("AirPods: Disconnected")
+                       : QStringLiteral("AirPods: Disconnected (%1)").arg(m_deviceInfo->batteryStatus());
+        }
+
+        const QString name = m_deviceInfo->deviceName().isEmpty() ? QStringLiteral("AirPods") : m_deviceInfo->deviceName();
+        QString modeStr = QStringLiteral("Off");
+        switch (m_deviceInfo->noiseControlMode())
+        {
+        case NoiseControlMode::NoiseCancellation: modeStr = QStringLiteral("ANC"); break;
+        case NoiseControlMode::Transparency: modeStr = QStringLiteral("Transparency"); break;
+        case NoiseControlMode::Adaptive: modeStr = QStringLiteral("Adaptive"); break;
+        default: break;
+        }
+
+        QStringList parts;
+        parts << name;
+        if (!m_deviceInfo->batteryStatus().isEmpty())
+            parts << m_deviceInfo->batteryStatus();
+        parts << modeStr;
+        if (m_soundLevelMonitor->currentDb() > 0)
+        {
+            parts << QStringLiteral("%1 dB (%2)")
+                         .arg(m_soundLevelMonitor->currentDb())
+                         .arg(m_soundLevelMonitor->levelCategory());
+        }
+        if (!ownsConnection())
+            parts << QStringLiteral("Other Device");
+        return parts.join(QStringLiteral(" | "));
+    }
+
+    QByteArray formatStatusJson() const
+    {
+        QJsonObject obj;
+        obj["connected"] = areAirpodsConnected();
+        obj["name"] = m_deviceInfo->deviceName();
+        obj["battery"] = m_deviceInfo->batteryStatus();
+        obj["leftBattery"] = m_deviceInfo->getBattery()->getLeftPodLevel();
+        obj["rightBattery"] = m_deviceInfo->getBattery()->getRightPodLevel();
+        obj["caseBattery"] = m_deviceInfo->getBattery()->getCaseLevel();
+        obj["noiseControlMode"] = m_deviceInfo->noiseControlModeInt();
+        obj["conversationalAwareness"] = m_deviceInfo->conversationalAwareness();
+        obj["ownsConnection"] = ownsConnection();
+        obj["otherPeers"] = otherConnectedDevicesSummary();
+        obj["soundLevelDb"] = m_soundLevelMonitor->currentDb();
+        obj["soundLevelCategory"] = m_soundLevelMonitor->levelCategory();
+        obj["peakDb"] = m_soundLevelMonitor->peakDb();
+        obj["averageDb"] = m_soundLevelMonitor->averageDb();
+        obj["capLevelDb"] = m_soundLevelMonitor->capLevelDb();
+        obj["text"] = formatStatusLine();
+        return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    }
 
 private:
     bool debugMode;
@@ -1308,6 +1388,15 @@ private slots:
         });
     }
 
+    void syncTrayConnectionStatus()
+    {
+        trayManager->updateConnectionStatus(
+            areAirpodsConnected(),
+            m_deviceInfo->deviceName(),
+            ownsConnection(),
+            otherConnectedDevicesSummary());
+    }
+
     void syncSoundLevelMonitor()
     {
         if (!areAirpodsConnected())
@@ -1619,6 +1708,7 @@ signals:
     void pauseOnCaseCloseChanged(bool enabled);
     void stemTrackControlEnabledChanged(bool enabled);
     void hardwareSplEnabledChanged(bool enabled);
+    void statusBarModeChanged(int mode);
     void showCasePopupRequested();
     void hideCasePopupRequested();
 
@@ -1786,6 +1876,18 @@ int main(int argc, char *argv[]) {
                 bool ok = false;
                 int db = msg.mid(4).toInt(&ok);
                 if (ok) trayApp->setPpeCapLevel(db);
+            }
+            else if (msg == "status") {
+                QByteArray out = trayApp->formatStatusLine().toUtf8() + '\n';
+                socket->write(out);
+                socket->flush();
+                socket->waitForBytesWritten(200);
+            }
+            else if (msg == "status:json") {
+                QByteArray out = trayApp->formatStatusJson() + '\n';
+                socket->write(out);
+                socket->flush();
+                socket->waitForBytesWritten(200);
             }
             else
             {

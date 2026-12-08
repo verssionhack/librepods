@@ -17,7 +17,9 @@ int main(int argc, char *argv[]) {
                             << "  takeover            Switch AirPods audio to this PC\n"
                             << "  reverse             Reclaim AirPods audio after reverse switch\n"
                             << "  popup               Show the AirPods battery/case popup\n"
-                            << "  cap:<75-100>        Set Loud Sound Cap (PPE Cap Level) in dB\n";
+                            << "  cap:<75-100>        Set Loud Sound Cap (PPE Cap Level) in dB\n"
+                            << "  status              Print one-line status for status bars/panels\n"
+                            << "  status:json         Print JSON status (Waybar/Polybar/GenMon)\n";
         return 1;
     }
 
@@ -29,9 +31,17 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    socket.write(QByteArray(argv[1]));
+    const QByteArray cmd(argv[1]);
+    socket.write(cmd);
     socket.flush();
     socket.waitForBytesWritten(200);
+
+    if (cmd == "status" || cmd == "status:json") {
+        if (socket.waitForReadyRead(500)) {
+            QTextStream(stdout) << QString::fromUtf8(socket.readAll());
+        }
+    }
+
     socket.disconnectFromServer();
     return 0;
 }
