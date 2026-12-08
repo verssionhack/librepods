@@ -54,6 +54,12 @@ qt_add_qml_module(librepods
     QML_FILES
         Main.qml
         CasePopup.qml
+        MacSwitch.qml
+        MacSectionCard.qml
+        MacSettingRow.qml
+        MacButton.qml
+        MacSlider.qml
+        MacComboBox.qml
         BatteryIndicator.qml
         SegmentedControl.qml
         PodColumn.qml

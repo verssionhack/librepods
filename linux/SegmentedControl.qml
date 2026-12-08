@@ -6,111 +6,111 @@ import QtQuick.Controls 2.15
 Control {
     id: root
 
-    // Properties
-    property var model: ["Option 1", "Option 2"] // Default model
+    property var model: ["Option 1", "Option 2"]
     property int currentIndex: 0
 
-    // Colors using system palette
-    readonly property color backgroundColor: palette.light
-    readonly property color selectedColor: palette.highlight
-    readonly property color textColor: palette.buttonText
-    readonly property color selectedTextColor: palette.highlightedText
+    SystemPalette { id: sysPal }
+    readonly property bool darkMode: sysPal.window.hslLightness < sysPal.windowText.hslLightness
 
-    // System palette
-    SystemPalette {
-        id: palette
-    }
+    readonly property color trackColor: darkMode ? "#1C1C1E" : "#E5E5EA"
+    readonly property color thumbColor: darkMode ? "#3A3A3E" : "#FFFFFF"
+    readonly property color thumbBorderColor: darkMode ? "#525258" : "#D2D2D7"
+    readonly property color textColor: darkMode ? "#AEAEB2" : "#6E6E73"
+    readonly property color selectedTextColor: darkMode ? "#FFFFFF" : "#1D1D1F"
 
-    // Internal properties
-    padding: 6
+    padding: 3
     implicitHeight: 32
-    // Removed: implicitWidth: Math.max(200, model.length * 100)
+    implicitWidth: Math.max(240, model.length * 100)
 
-    // Set focus policy to enable keyboard navigation
     focusPolicy: Qt.StrongFocus
     activeFocusOnTab: true
 
-    // Styling
     background: Rectangle {
-        radius: height / 2
-        color: root.backgroundColor
-        border.width: root.activeFocus ? 1 : 0
-        border.color: root.selectedColor
+        radius: 8
+        color: root.trackColor
+        border.width: 1
+        border.color: root.darkMode ? "#323236" : "#D8D8DE"
     }
 
-    contentItem: Row {
-        spacing: root.padding
+    contentItem: Item {
+        id: trackArea
+        readonly property int segCount: Math.max(1, root.model.length)
+        readonly property real segWidth: width / segCount
 
-        Repeater {
-            model: root.model
+        // Sliding macOS indicator thumb
+        Rectangle {
+            id: thumb
+            y: 0
+            x: Math.max(0, Math.min(trackArea.segCount - 1, root.currentIndex)) * trackArea.segWidth
+            width: trackArea.segWidth
+            height: trackArea.height
+            radius: 6
+            color: root.thumbColor
+            border.width: 1
+            border.color: root.thumbBorderColor
 
-            delegate: Button {
-                id: segmentButton
-                required property int index
-                required property string modelData
-                text: modelData
-                // Removed: width: (root.availableWidth - (root.model.length - 1) * root.padding) / root.model.length
-                height: root.availableHeight
-                focusPolicy: Qt.NoFocus // Let the root control handle focus
+            Behavior on x {
+                NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
+            }
+        }
 
-                // Add explicit text color
-                contentItem: Text {
-                    text: segmentButton.text
-                    font: segmentButton.font
-                    color: root.currentIndex === segmentButton.index ? root.selectedTextColor : root.textColor
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    leftPadding: 2
-                    rightPadding: 2
-                    elide: Text.ElideRight
-                }
+        Row {
+            anchors.fill: parent
+            spacing: 0
 
-                background: Rectangle {
-                    radius: height / 2
-                    color: root.currentIndex === segmentButton.index ? root.selectedColor : "transparent"
-                    border.width: 0
+            Repeater {
+                model: root.model
 
-                    Behavior on color {
-                        ColorAnimation {
-                            duration: 600
-                            easing.type: Easing.OutQuad
+                delegate: MouseArea {
+                    id: segItem
+                    required property int index
+                    required property string modelData
+                    width: trackArea.segWidth
+                    height: trackArea.height
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+
+                    onClicked: {
+                        if (root.currentIndex !== index) {
+                            root.currentIndex = index
                         }
                     }
-                }
 
-                onClicked: {
-                    if (root.currentIndex !== index) {
-                        root.currentIndex = index;
+                    Text {
+                        anchors.centerIn: parent
+                        width: parent.width - 8
+                        text: segItem.modelData
+                        font.pixelSize: 12
+                        font.weight: root.currentIndex === segItem.index ? Font.DemiBold : Font.Normal
+                        color: root.currentIndex === segItem.index
+                               ? root.selectedTextColor
+                               : (segItem.containsMouse ? (root.darkMode ? "#E5E5EA" : "#1D1D1F") : root.textColor)
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+
+                        Behavior on color {
+                            ColorAnimation { duration: 120 }
+                        }
                     }
                 }
             }
         }
     }
 
-    // Handle key events for navigation
     Keys.onPressed: event => {
-        if (event.key === Qt.Key_Left) {
-            if (root.currentIndex > 0) {
-                root.currentIndex--;
-                event.accepted = true;
-            }
-        } else if (event.key === Qt.Key_Right) {
-            if (root.currentIndex < root.model.length - 1) {
-                root.currentIndex++;
-                event.accepted = true;
-            }
+        if (event.key === Qt.Key_Left && root.currentIndex > 0) {
+            root.currentIndex--
+            event.accepted = true
+        } else if (event.key === Qt.Key_Right && root.currentIndex < root.model.length - 1) {
+            root.currentIndex++
+            event.accepted = true
         } else if (event.key === Qt.Key_Home) {
-            root.currentIndex = 0;
-            event.accepted = true;
+            root.currentIndex = 0
+            event.accepted = true
         } else if (event.key === Qt.Key_End) {
-            root.currentIndex = root.model.length - 1;
-            event.accepted = true;
-        } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
-            const index = event.key - Qt.Key_1;
-            if (index <= root.model.length) {
-                root.currentIndex = index;
-                event.accepted = true;
-            }
+            root.currentIndex = root.model.length - 1
+            event.accepted = true
         }
     }
 }

@@ -5,16 +5,18 @@ import QtQuick.Window 2.15
 
 Window {
     id: root
-    title: "Magic Cloud Keys QR Code"
+    title: qsTr("Magic Cloud Keys")
     flags: Qt.Dialog
     modality: Qt.WindowModal
 
-    // Use system palette for dynamic theming
     SystemPalette { id: systemPalette }
-    color: systemPalette.window // Background adapts to theme
+    readonly property bool darkMode: systemPalette.window.hslLightness < systemPalette.windowText.hslLightness
+    color: darkMode ? "#1E1E20" : "#F5F5F7"
 
-    width: Math.min(Screen.width * 0.8, 300)
-    height: Math.min(Screen.height * 0.7, 350)
+    width: 310
+    height: 370
+    minimumWidth: 280
+    minimumHeight: 340
 
     property string irk: ""
     property string encKey: ""
@@ -22,22 +24,30 @@ Window {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 20
-        spacing: 20
+        spacing: 14
 
-        // QR Code Container
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("Magic Cloud Keys")
+            horizontalAlignment: Text.AlignHCenter
+            font.pixelSize: 15
+            font.weight: Font.DemiBold
+            color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
+        }
+
         Rectangle {
             id: qrContainer
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: width
-            radius: 4
-            color: systemPalette.base
-            border.color: systemPalette.mid
+            radius: 14
+            color: "#FFFFFF"
+            border.width: 1
+            border.color: root.darkMode ? "#3A3A3D" : "#E2E2E7"
 
             Image {
                 id: qrCodeImage
                 anchors.centerIn: parent
-                width: Math.min(parent.width * 0.9, parent.height * 0.9)
+                width: Math.min(parent.width - 24, parent.height - 24)
                 height: width
                 fillMode: Image.PreserveAspectFit
                 source: "image://qrcode/" + root.encKey + ";" + root.irk
@@ -50,20 +60,26 @@ Window {
                 Label {
                     anchors.centerIn: parent
                     visible: qrCodeImage.status === Image.Error
-                    text: "Failed to generate QR code"
-                    color: systemPalette.text // Dynamic text color
+                    text: qsTr("Failed to generate QR code")
+                    color: "#6E6E73"
                 }
             }
         }
 
-        // Instruction text
         Label {
             Layout.fillWidth: true
-            text: "Scan this QR code to transfer\nthe Magic Cloud Keys to another device"
+            text: qsTr("Scan this QR code to transfer your AirPods keys to another device.")
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
-            color: systemPalette.text // Adapts to dark/light mode
-            font.pixelSize: 14
+            color: root.darkMode ? "#98989F" : "#6E6E73"
+            font.pixelSize: 12
+        }
+
+        MacButton {
+            Layout.alignment: Qt.AlignHCenter
+            primary: true
+            text: qsTr("Done")
+            onClicked: root.close()
         }
     }
 }
