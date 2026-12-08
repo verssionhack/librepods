@@ -409,6 +409,147 @@ ApplicationWindow {
                             }
                         }
 
+                        // Headphone Audio Level (dB SPL) Live Meter Card (iOS Control Center Hearing style)
+                        MacSectionCard {
+                            visible: airPodsTrayApp.airpodsConnected
+                            width: parent.width
+                            title: qsTr("Headphone Audio Level (dB SPL)")
+
+                            Item {
+                                id: splCard
+                                width: parent.width
+                                height: 118
+
+                                readonly property int liveDb: airPodsTrayApp.soundLevelMonitor.currentDb
+                                readonly property int capDb: airPodsTrayApp.soundLevelMonitor.capLevelDb
+                                readonly property string cat: airPodsTrayApp.soundLevelMonitor.levelCategory
+                                readonly property color badgeColor: cat === "High" ? "#FF453A"
+                                                                  : (cat === "Loud" ? "#FF9F0A"
+                                                                  : (cat === "OK" ? "#30D158" : "#8E8E93"))
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 14
+                                    spacing: 10
+
+                                    // Top row: Live dB number + OK/Loud/High pill + stats
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 10
+
+                                        Label {
+                                            text: splCard.liveDb > 0
+                                                  ? (splCard.liveDb + " dB")
+                                                  : "— dB"
+                                            font.pixelSize: 22
+                                            font.weight: Font.Bold
+                                            color: mainWindow.textPrimary
+                                        }
+
+                                        Rectangle {
+                                            height: 22
+                                            width: splCatLbl.implicitWidth + 16
+                                            radius: 11
+                                            color: Qt.rgba(
+                                                splCard.badgeColor.r,
+                                                splCard.badgeColor.g,
+                                                splCard.badgeColor.b,
+                                                0.18)
+
+                                            Label {
+                                                id: splCatLbl
+                                                anchors.centerIn: parent
+                                                text: splCard.cat
+                                                font.pixelSize: 11
+                                                font.weight: Font.DemiBold
+                                                color: splCard.badgeColor
+                                            }
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+
+                                        Label {
+                                            text: qsTr("Peak ") + (airPodsTrayApp.soundLevelMonitor.peakDb > 0 ? airPodsTrayApp.soundLevelMonitor.peakDb + " dB" : "—")
+                                                  + "  ·  " + qsTr("Avg ") + (airPodsTrayApp.soundLevelMonitor.averageDb > 0 ? airPodsTrayApp.soundLevelMonitor.averageDb + " dB" : "—")
+                                            font.pixelSize: 11
+                                            color: mainWindow.textSecondary
+                                        }
+                                    }
+
+                                    // Segmented 24-bar real-time dB SPL meter (30..110 dB) with Cap marker
+                                    Item {
+                                        id: meterTrack
+                                        Layout.fillWidth: true
+                                        height: 22
+
+                                        readonly property int barCount: 24
+                                        readonly property real minDb: 30.0
+                                        readonly property real maxDb: 110.0
+
+                                        Row {
+                                            anchors.fill: parent
+                                            spacing: 3
+
+                                            Repeater {
+                                                model: meterTrack.barCount
+
+                                                delegate: Rectangle {
+                                                    id: barRect
+                                                    required property int index
+                                                    readonly property real segDb: meterTrack.minDb + ((index + 0.5) / meterTrack.barCount) * (meterTrack.maxDb - meterTrack.minDb)
+                                                    readonly property bool lit: airPodsTrayApp.soundLevelMonitor.currentDb >= segDb
+                                                    readonly property color barColor: segDb >= 90 ? "#FF453A"
+                                                                                    : (segDb >= 80 ? "#FF9F0A" : "#30D158")
+
+                                                    width: (meterTrack.width - (meterTrack.barCount - 1) * 3) / meterTrack.barCount
+                                                    height: parent.height
+                                                    radius: 3
+                                                    color: lit ? barColor : (mainWindow.darkMode ? "#3A3A3E" : "#E5E5EA")
+
+                                                    Behavior on color {
+                                                        ColorAnimation { duration: 90 }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Vertical marker line at configured Loud Sound Cap dB
+                                        Rectangle {
+                                            width: 2
+                                            height: parent.height + 4
+                                            y: -2
+                                            radius: 1
+                                            x: Math.max(0, Math.min(parent.width - 2,
+                                               ((airPodsTrayApp.soundLevelMonitor.capLevelDb - meterTrack.minDb) / (meterTrack.maxDb - meterTrack.minDb)) * parent.width))
+                                            color: mainWindow.darkMode ? "#FFFFFF" : "#1D1D1F"
+                                            opacity: 0.85
+                                        }
+                                    }
+
+                                    // Bottom info strip: Source + Cap indicator
+                                    RowLayout {
+                                        Layout.fillWidth: true
+
+                                        Label {
+                                            text: airPodsTrayApp.soundLevelMonitor.sourceLabel
+                                            font.pixelSize: 11
+                                            color: mainWindow.textSecondary
+                                        }
+
+                                        Item { Layout.fillWidth: true }
+
+                                        Label {
+                                            text: qsTr("Cap: ") + airPodsTrayApp.soundLevelMonitor.capLevelDb + " dB"
+                                                  + (airPodsTrayApp.soundLevelMonitor.autoLimitEnabled ? qsTr(" (Auto-Limit)") : "")
+                                            font.pixelSize: 11
+                                            font.weight: airPodsTrayApp.soundLevelMonitor.capExceeded ? Font.DemiBold : Font.Normal
+                                            color: airPodsTrayApp.soundLevelMonitor.capExceeded ? "#FF453A" : mainWindow.textSecondary
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Smart Features Quick Card
                         MacSectionCard {
                             visible: airPodsTrayApp.airpodsConnected
@@ -541,6 +682,54 @@ ApplicationWindow {
                                 MacSwitch {
                                     checked: airPodsTrayApp.deviceInfo.ppeEnabled
                                     onToggled: airPodsTrayApp.setPpeEnabled(checked)
+                                }
+                            }
+
+                            MacSettingRow {
+                                title: qsTr("Loud Sound Cap (dB SPL)")
+                                subtitle: qsTr("Hardware PPE cap (0x38) and visual safety threshold (75–100 dB)")
+
+                                Label {
+                                    text: Math.round(capSlider.value) + " dB"
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                    color: mainWindow.textPrimary
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+
+                                MacSlider {
+                                    id: capSlider
+                                    width: 140
+                                    from: 75
+                                    to: 100
+                                    stepSize: 1
+                                    value: airPodsTrayApp.deviceInfo.ppeCapLevel
+                                    onMoved: capDebounce.restart()
+                                    onPressedChanged: if (!pressed) airPodsTrayApp.setPpeCapLevel(Math.round(value))
+
+                                    Timer {
+                                        id: capDebounce
+                                        interval: 300
+                                        onTriggered: airPodsTrayApp.setPpeCapLevel(Math.round(capSlider.value))
+                                    }
+                                }
+                            }
+
+                            MacSettingRow {
+                                title: qsTr("Auto-Limit Volume at Cap")
+                                subtitle: qsTr("Automatically lowers AirPods volume when live dB SPL exceeds the cap")
+                                MacSwitch {
+                                    checked: airPodsTrayApp.soundLevelMonitor.autoLimitEnabled
+                                    onToggled: airPodsTrayApp.soundLevelMonitor.autoLimitEnabled = checked
+                                }
+                            }
+
+                            MacSettingRow {
+                                title: qsTr("Hardware SPL0 Sensor Telemetry")
+                                subtitle: qsTr("Request RTBuddy SPL0 sound pressure packets from AirPods when supported")
+                                MacSwitch {
+                                    checked: airPodsTrayApp.hardwareSplEnabled
+                                    onToggled: airPodsTrayApp.hardwareSplEnabled = checked
                                 }
                             }
 

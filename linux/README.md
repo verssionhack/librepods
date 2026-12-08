@@ -38,6 +38,7 @@ A native Linux application to control your AirPods, with support for:
 - Automatic multi-device switching with iOS / iPadOS / macOS (via Apple AACP Smart Routing / TiPi, requires Apple VendorID spoofing)
 - Responsive case open/close detection via BLE (floating battery popup, auto-connect on case open, instant pause & audio release on case close)
 - Stem press track control (double-press next track, triple-press previous track)
+- Live Headphone Audio Level (dB SPL) meter with Loud Sound Cap (`0x38` PPE Cap Level), optional auto-limiting, and RTBuddy `SPL0` sensor telemetry
 - AirPods hardware & accessibility settings (microphone side, call controls, press & hold cycle modes, press speed, hold duration, volume swipe & speed, tone volume, personalized volume, loud sound reduction, sleep detection, case charging sounds, optimized charge limit, allow Off mode)
 
 ## Prerequisites
@@ -178,6 +179,7 @@ librepods-ctl
 | `takeover` | Switch AirPods audio to this PC |
 | `reverse` | Reclaim AirPods audio after a reverse switch |
 | `popup` | Show the AirPods case/battery popup |
+| `cap:<75-100>` | Set Loud Sound Cap (PPE Cap Level `0x38`) in dB |
 
 ### Multi-Device Auto-Switching with iOS / macOS
 

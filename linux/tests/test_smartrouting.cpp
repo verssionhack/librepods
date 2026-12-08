@@ -9,6 +9,7 @@
 
 #include "airpods_packets.h"
 #include "ble/blemanager.h"
+#include "media/soundlevelmonitor.h"
 #include "logger.h"
 #include "smartroutingcontroller.h"
 
@@ -188,6 +189,58 @@ static int testPacketBuildersAndParsers()
     CHECK(parsedClosed.has_value(), "BLE lid closed packet should parse");
     CHECK(parsedClosed->lidState == BleInfo::LidState::CLOSED, "BLE lid bit 3 == 1 should be CLOSED");
     CHECK(parsedClosed->areBothPodsInCase, "BLE bothPodsInCase flag mismatch");
+
+    // 9. PPE Cap Level (0x38) & RTBuddy SPL0 (0x17) & SoundLevelMonitor calibration
+    CHECK(PpeCapLevel::getPacket(82) == QByteArray::fromHex("0400040009003852000000"),
+          "PPE Cap Level 82 dB packet hex mismatch");
+    CHECK(PpeCapLevel::parseLevel(PpeCapLevel::getPacket(85)) == std::optional<quint8>(85),
+          "PPE Cap Level roundtrip failed");
+    CHECK(PpeCapLevel::parseLevel(PpeCapLevel::getPacket(60)) == std::optional<quint8>(75),
+          "PPE Cap Level should clamp low values to 75 dB");
+
+    const QByteArray splSub = SoundPressure::createSplSubscriptionPacket(1, 500000u);
+    CHECK(splSub.startsWith(QByteArray::fromHex("04000400170000001000")),
+          "SPL0 RTBuddy subscription header/descriptor mismatch");
+    const quint16 subLen = static_cast<quint8>(splSub.at(10)) |
+                           (static_cast<quint16>(static_cast<quint8>(splSub.at(11))) << 8);
+    CHECK(splSub.size() == 12 + subLen, "SPL0 RTBuddy length field mismatch");
+
+    // Construct an incoming RTBuddy SENSOR_DATA_WX packet carrying SPL0 (service=17) with 76.5 dB float
+    float sampleDb = 76.5f;
+    QByteArray splFloatBytes(reinterpret_cast<const char *>(&sampleDb), sizeof(float));
+    QByteArray cmdProto;
+    cmdProto.append(static_cast<char>(0x08)); // field 1: service
+    cmdProto.append(static_cast<char>(17));   // SPL0
+    cmdProto.append(static_cast<char>(0x1A)); // field 3: payload
+    cmdProto.append(static_cast<char>(splFloatBytes.size()));
+    cmdProto.append(splFloatBytes);
+    QByteArray wxProto;
+    wxProto.append(static_cast<char>(0x08)); // field 1: seq
+    wxProto.append(static_cast<char>(5));
+    wxProto.append(static_cast<char>(0x3A)); // field 7: command
+    wxProto.append(static_cast<char>(cmdProto.size()));
+    wxProto.append(cmdProto);
+    QByteArray incomingSpl = QByteArray::fromHex("04000400170000001000");
+    incomingSpl.append(static_cast<char>(wxProto.size() & 0xFF));
+    incomingSpl.append(static_cast<char>((wxProto.size() >> 8) & 0xFF));
+    incomingSpl.append(wxProto);
+
+    auto parsedSpl = SoundPressure::parseSplTelemetry(incomingSpl);
+    CHECK(parsedSpl.has_value(), "SPL0 RTBuddy telemetry should parse");
+    CHECK(parsedSpl->seq == 5, "SPL0 seq mismatch");
+    CHECK(parsedSpl->dbSpl.has_value() && *parsedSpl->dbSpl > 76.0 && *parsedSpl->dbSpl < 77.0,
+          "SPL0 float dB decoding mismatch");
+
+    // SoundLevelMonitor calibrated dB math & categories
+    CHECK(SoundLevelMonitor::computeCalibratedSplDb(0.0, 50) == 0.0, "Silence should report 0 dB");
+    const double midDb = SoundLevelMonitor::computeCalibratedSplDb(0.4, 50);
+    const double highDb = SoundLevelMonitor::computeCalibratedSplDb(0.4, 100);
+    CHECK(midDb > 65.0 && midDb < 78.0, "50% volume music should sit in OK range (~72 dB)");
+    CHECK(highDb > 85.0 && highDb < 95.0, "100% volume music should sit in Loud/High range (~90 dB)");
+    CHECK(SoundLevelMonitor::categoryForDb(0) == "Silent", "Category 0 mismatch");
+    CHECK(SoundLevelMonitor::categoryForDb(72) == "OK", "Category 72 mismatch");
+    CHECK(SoundLevelMonitor::categoryForDb(84) == "Loud", "Category 84 mismatch");
+    CHECK(SoundLevelMonitor::categoryForDb(93) == "High", "Category 93 mismatch");
 
     return 0;
 }

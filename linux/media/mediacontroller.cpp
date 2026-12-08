@@ -300,6 +300,29 @@ void MediaController::setConnectedDeviceMacAddress(const QString &macAddress) {
   LOG_INFO("Device output name set to: " << m_deviceOutputName);
 }
 
+QString MediaController::getAirPodsSinkName() {
+  if (connectedDeviceMacAddress.isEmpty() || !m_pulseAudio) {
+    return QString();
+  }
+  return m_pulseAudio->getSinkNameForDevice(connectedDeviceMacAddress);
+}
+
+int MediaController::getAirPodsSinkVolume() {
+  QString sink = getAirPodsSinkName();
+  if (sink.isEmpty() || !m_pulseAudio) {
+    return -1;
+  }
+  return m_pulseAudio->getSinkVolume(sink);
+}
+
+bool MediaController::setAirPodsSinkVolume(int volumePercent) {
+  QString sink = getAirPodsSinkName();
+  if (sink.isEmpty() || !m_pulseAudio) {
+    return false;
+  }
+  return m_pulseAudio->setSinkVolume(sink, qBound(0, volumePercent, 100));
+}
+
 MediaController::MediaState MediaController::mediaStateFromPlayerctlOutput(
     const QString &output) const {
   if (output == "Playing") {

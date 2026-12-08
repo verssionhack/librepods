@@ -42,6 +42,7 @@ class DeviceInfo : public QObject
     Q_PROPERTY(bool sleepDetection READ sleepDetection WRITE setSleepDetection NOTIFY sleepDetectionChanged)
     Q_PROPERTY(bool inCaseTone READ inCaseTone WRITE setInCaseTone NOTIFY inCaseToneChanged)
     Q_PROPERTY(bool ppeEnabled READ ppeEnabled WRITE setPpeEnabled NOTIFY ppeEnabledChanged)
+    Q_PROPERTY(int ppeCapLevel READ ppeCapLevel WRITE setPpeCapLevel NOTIFY ppeCapLevelChanged)
     Q_PROPERTY(bool dynamicEndOfCharge READ dynamicEndOfCharge WRITE setDynamicEndOfCharge NOTIFY dynamicEndOfChargeChanged)
     Q_PROPERTY(bool callControlsFlipped READ callControlsFlipped WRITE setCallControlsFlipped NOTIFY callControlsFlippedChanged)
     Q_PROPERTY(bool hwEarDetection READ hwEarDetection WRITE setHwEarDetection NOTIFY hwEarDetectionChanged)
@@ -203,6 +204,9 @@ public:
     bool ppeEnabled() const { return m_ppeEnabled; }
     void setPpeEnabled(bool enabled) { if (m_ppeEnabled != enabled) { m_ppeEnabled = enabled; emit ppeEnabledChanged(enabled); } }
 
+    int ppeCapLevel() const { return m_ppeCapLevel; }
+    void setPpeCapLevel(int db) { if (m_ppeCapLevel != db) { m_ppeCapLevel = db; emit ppeCapLevelChanged(db); } }
+
     bool dynamicEndOfCharge() const { return m_dynamicEndOfCharge; }
     void setDynamicEndOfCharge(bool enabled) { if (m_dynamicEndOfCharge != enabled) { m_dynamicEndOfCharge = enabled; emit dynamicEndOfChargeChanged(enabled); } }
 
@@ -304,6 +308,7 @@ signals:
     void sleepDetectionChanged(bool enabled);
     void inCaseToneChanged(bool enabled);
     void ppeEnabledChanged(bool enabled);
+    void ppeCapLevelChanged(int db);
     void dynamicEndOfChargeChanged(bool enabled);
     void callControlsFlippedChanged(bool flipped);
     void hwEarDetectionChanged(bool enabled);
@@ -339,6 +344,7 @@ private:
     bool m_sleepDetection = false;
     bool m_inCaseTone = true;
     bool m_ppeEnabled = false;
+    int m_ppeCapLevel = 82;
     bool m_dynamicEndOfCharge = false;
     bool m_callControlsFlipped = false;
     bool m_hwEarDetection = true;

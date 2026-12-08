@@ -23,6 +23,8 @@ qt_add_executable(librepods
     media/mediacontroller.h
     media/pulseaudiocontroller.cpp
     media/pulseaudiocontroller.h
+    media/soundlevelmonitor.cpp
+    media/soundlevelmonitor.h
     airpods_packets.h
     trayiconmanager.cpp
     trayiconmanager.h
@@ -130,10 +132,12 @@ if(BUILD_TESTING)
         ble/blemanager.h
         ble/bleutils.cpp
         ble/bleutils.h
+        media/soundlevelmonitor.cpp
+        media/soundlevelmonitor.h
         airpods_packets.h
         logger.h
     )
-    target_include_directories(test_smartrouting PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(test_smartrouting PRIVATE Qt6::Core Qt6::Bluetooth OpenSSL::SSL OpenSSL::Crypto)
+    target_include_directories(test_smartrouting PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PULSEAUDIO_INCLUDE_DIRS})
+    target_link_libraries(test_smartrouting PRIVATE Qt6::Core Qt6::Bluetooth OpenSSL::SSL OpenSSL::Crypto ${PULSEAUDIO_LIBRARIES})
     add_test(NAME test_smartrouting COMMAND test_smartrouting)
 endif()

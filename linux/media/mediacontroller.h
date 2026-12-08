@@ -38,6 +38,9 @@ public:
   void activateA2dpProfile(bool forceReset = false);
   void removeAudioOutputDevice();
   void setConnectedDeviceMacAddress(const QString &macAddress);
+  QString getAirPodsSinkName();
+  int getAirPodsSinkVolume();
+  bool setAirPodsSinkVolume(int volumePercent);
   bool isA2dpProfileAvailable();
   QString getPreferredA2dpProfile();
   bool restartWirePlumber();

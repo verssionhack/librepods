@@ -16,7 +16,8 @@ int main(int argc, char *argv[]) {
                             << "  ca:off              Disable Conversational Awareness\n"
                             << "  takeover            Switch AirPods audio to this PC\n"
                             << "  reverse             Reclaim AirPods audio after reverse switch\n"
-                            << "  popup               Show the AirPods battery/case popup\n";
+                            << "  popup               Show the AirPods battery/case popup\n"
+                            << "  cap:<75-100>        Set Loud Sound Cap (PPE Cap Level) in dB\n";
         return 1;
     }
 

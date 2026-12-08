@@ -22,6 +22,7 @@
 #include "airpods_packets.h"
 #include "logger.h"
 #include "media/mediacontroller.h"
+#include "media/soundlevelmonitor.h"
 #include "trayiconmanager.h"
 #include "enums.h"
 #include "battery.hpp"
@@ -59,6 +60,8 @@ class AirPodsTrayApp : public QObject {
     Q_PROPERTY(bool autoConnectOnCaseOpen READ autoConnectOnCaseOpen WRITE setAutoConnectOnCaseOpen NOTIFY autoConnectOnCaseOpenChanged)
     Q_PROPERTY(bool pauseOnCaseClose READ pauseOnCaseClose WRITE setPauseOnCaseClose NOTIFY pauseOnCaseCloseChanged)
     Q_PROPERTY(bool stemTrackControlEnabled READ stemTrackControlEnabled WRITE setStemTrackControlEnabled NOTIFY stemTrackControlEnabledChanged)
+    Q_PROPERTY(SoundLevelMonitor *soundLevelMonitor READ soundLevelMonitor CONSTANT)
+    Q_PROPERTY(bool hardwareSplEnabled READ hardwareSplEnabled WRITE setHardwareSplEnabled NOTIFY hardwareSplEnabledChanged)
 
 public:
     AirPodsTrayApp(bool debugMode, bool hideOnStart, QQmlApplicationEngine *parent = nullptr)
@@ -67,7 +70,9 @@ public:
         , m_deviceInfo(new DeviceInfo(this)), m_bleManager(new BleManager(this))
         , m_systemSleepMonitor(new SystemSleepMonitor(this))
         , m_smartRouting(new SmartRoutingController(this))
+        , m_soundLevelMonitor(new SoundLevelMonitor(this))
         , m_txTimer(new QTimer(this))
+        , m_splSyncTimer(new QTimer(this))
         , m_vendorIdSpoofed(SmartRoutingController::isVendorIdSpoofed())
     {
         QLoggingCategory::setFilterRules(QString("librepods.debug=%1").arg(debugMode ? "true" : "false"));
@@ -116,6 +121,22 @@ public:
         m_autoConnectOnCaseOpen = loadAutoConnectOnCaseOpen();
         m_pauseOnCaseClose = loadPauseOnCaseClose();
         m_stemTrackControlEnabled = loadStemTrackControlEnabled();
+        m_hardwareSplEnabled = m_settings->value("audio/hardwareSpl", true).toBool();
+        m_soundLevelMonitor->setCapLevelDb(m_settings->value("audio/ppeCapLevel", 82).toInt());
+        m_deviceInfo->setPpeCapLevel(m_soundLevelMonitor->capLevelDb());
+        m_soundLevelMonitor->setAutoLimitEnabled(m_settings->value("audio/autoLimitAtCap", false).toBool());
+        connect(m_soundLevelMonitor, &SoundLevelMonitor::autoLimitEnabledChanged, this, [this](bool enabled) {
+            m_settings->setValue("audio/autoLimitAtCap", enabled);
+        });
+        connect(m_soundLevelMonitor, &SoundLevelMonitor::limitVolumeRequested, this, [this](int targetVol) {
+            LOG_INFO("Loud sound cap exceeded; nudging AirPods sink volume to " << targetVol << "%");
+            mediaController->setAirPodsSinkVolume(targetVol);
+        });
+
+        m_splSyncTimer->setInterval(750);
+        connect(m_splSyncTimer, &QTimer::timeout, this, &AirPodsTrayApp::syncSoundLevelMonitor);
+        m_splSyncTimer->start();
+
         setEarDetectionBehavior(loadEarDetectionSettings());
         setRetryAttempts(loadRetryAttempts());
 
@@ -203,6 +224,8 @@ public:
     bool autoConnectOnCaseOpen() const { return m_autoConnectOnCaseOpen; }
     bool pauseOnCaseClose() const { return m_pauseOnCaseClose; }
     bool stemTrackControlEnabled() const { return m_stemTrackControlEnabled; }
+    SoundLevelMonitor *soundLevelMonitor() const { return m_soundLevelMonitor; }
+    bool hardwareSplEnabled() const { return m_hardwareSplEnabled; }
 
 private:
     bool debugMode;
@@ -606,6 +629,37 @@ public slots:
         m_deviceInfo->setPpeEnabled(enabled);
     }
 
+    void setPpeCapLevel(int db)
+    {
+        db = qBound(75, db, 100);
+        m_settings->setValue("audio/ppeCapLevel", db);
+        m_soundLevelMonitor->setCapLevelDb(db);
+        if (m_deviceInfo->ppeCapLevel() != db)
+        {
+            m_deviceInfo->setPpeCapLevel(db);
+        }
+        if (areAirpodsConnected())
+        {
+            writePacketToSocket(
+                AirPodsPackets::PpeCapLevel::getPacket(static_cast<quint8>(db)),
+                "Loud sound cap (PPE 0x38) packet written: ");
+        }
+    }
+
+    void setHardwareSplEnabled(bool enabled)
+    {
+        if (m_hardwareSplEnabled == enabled) return;
+        m_hardwareSplEnabled = enabled;
+        m_settings->setValue("audio/hardwareSpl", enabled);
+        emit hardwareSplEnabledChanged(enabled);
+        if (areAirpodsConnected())
+        {
+            writePacketToSocket(
+                AirPodsPackets::SoundPressure::createSplSubscriptionPacket(++m_rtBuddySeq, enabled ? 500000u : 0u),
+                "RTBuddy SPL0 subscription packet written: ");
+        }
+    }
+
     void setDynamicEndOfCharge(bool enabled)
     {
         if (m_deviceInfo->dynamicEndOfCharge() == enabled) return;
@@ -868,6 +922,7 @@ private slots:
         }
 
         // Clear the device name and model
+        m_soundLevelMonitor->stopMonitoring();
         m_smartRouting->reset();
         m_deviceInfo->reset();
         m_bleManager->startScan();
@@ -1174,6 +1229,25 @@ private slots:
             if (auto enabled = AirPodsPackets::PpeToggle::parseState(data))
                 m_deviceInfo->setPpeEnabled(enabled.value());
         }
+        else if (data.startsWith(AirPodsPackets::PpeCapLevel::HEADER)) {
+            if (auto db = AirPodsPackets::PpeCapLevel::parseLevel(data))
+            {
+                m_deviceInfo->setPpeCapLevel(db.value());
+                m_soundLevelMonitor->setCapLevelDb(db.value());
+                LOG_INFO("PPE Cap Level received: " << db.value() << " dB");
+            }
+        }
+        else if (data.startsWith(AirPodsPackets::SoundPressure::RTBUDDY_HEADER)) {
+            if (auto spl = AirPodsPackets::SoundPressure::parseSplTelemetry(data))
+            {
+                LOG_DEBUG("Received RTBuddy SPL0 seq=" << spl->seq
+                          << " raw=" << spl->rawPayload.toHex());
+                if (spl->dbSpl.has_value())
+                {
+                    m_soundLevelMonitor->reportHardwareSpl(spl->dbSpl.value());
+                }
+            }
+        }
         else if (data.startsWith(AirPodsPackets::DynamicEndOfCharge::HEADER)) {
             if (auto enabled = AirPodsPackets::DynamicEndOfCharge::parseState(data))
                 m_deviceInfo->setDynamicEndOfCharge(enabled.value());
@@ -1220,12 +1294,47 @@ private slots:
         {
             writePacketToSocket(AirPodsPackets::StemConfig::getPacket(0x06), "Stem config packet written: ");
         }
+        if (m_hardwareSplEnabled)
+        {
+            writePacketToSocket(
+                AirPodsPackets::SoundPressure::createSplSubscriptionPacket(++m_rtBuddySeq, 500000u),
+                "RTBuddy SPL0 subscription packet written: ");
+        }
 
         QTimer::singleShot(2000, this, [this]() {
             if (areAirpodsConnected() && m_deviceInfo->batteryStatus().isEmpty()) {
                 writePacketToSocket(AirPodsPackets::Connection::REQUEST_NOTIFICATIONS, "Request notifications packet written: ");
             }
         });
+    }
+
+    void syncSoundLevelMonitor()
+    {
+        if (!areAirpodsConnected())
+        {
+            if (m_soundLevelMonitor->isActive())
+                m_soundLevelMonitor->stopMonitoring();
+            return;
+        }
+
+        const QString sinkName = mediaController->getAirPodsSinkName();
+        if (sinkName.isEmpty())
+        {
+            if (m_soundLevelMonitor->isActive())
+                m_soundLevelMonitor->stopMonitoring();
+            return;
+        }
+
+        if (!m_soundLevelMonitor->isActive())
+        {
+            m_soundLevelMonitor->startMonitoring(sinkName);
+        }
+
+        const int vol = mediaController->getAirPodsSinkVolume();
+        if (vol >= 0)
+        {
+            m_soundLevelMonitor->setSinkVolumePercent(vol);
+        }
     }
 
     void connectToPhone() {
@@ -1509,6 +1618,7 @@ signals:
     void autoConnectOnCaseOpenChanged(bool enabled);
     void pauseOnCaseCloseChanged(bool enabled);
     void stemTrackControlEnabledChanged(bool enabled);
+    void hardwareSplEnabledChanged(bool enabled);
     void showCasePopupRequested();
     void hideCasePopupRequested();
 
@@ -1528,7 +1638,9 @@ private:
     BleManager *m_bleManager;
     SystemSleepMonitor *m_systemSleepMonitor = nullptr;
     SmartRoutingController *m_smartRouting = nullptr;
+    SoundLevelMonitor *m_soundLevelMonitor = nullptr;
     QTimer *m_txTimer = nullptr;
+    QTimer *m_splSyncTimer = nullptr;
     QQueue<QPair<QByteArray, QString>> m_txQueue;
     bool m_notificationsRequested = false;
     bool m_vendorIdSpoofed = false;
@@ -1536,6 +1648,8 @@ private:
     bool m_autoConnectOnCaseOpen = true;
     bool m_pauseOnCaseClose = true;
     bool m_stemTrackControlEnabled = false;
+    bool m_hardwareSplEnabled = true;
+    quint32 m_rtBuddySeq = 0;
     qint64 m_lastAutoConnectAttemptMs = 0;
     QString m_phoneMacStatus;
 };
@@ -1667,6 +1781,11 @@ int main(int argc, char *argv[]) {
             }
             else if (msg == "popup") {
                 trayApp->triggerCasePopup();
+            }
+            else if (msg.startsWith("cap:")) {
+                bool ok = false;
+                int db = msg.mid(4).toInt(&ok);
+                if (ok) trayApp->setPpeCapLevel(db);
             }
             else
             {

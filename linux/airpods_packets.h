@@ -9,6 +9,7 @@
 #include <QStringList>
 #include <optional>
 #include <climits>
+#include <cstring>
 
 #include "enums.h"
 #include "BasicControlCommand.hpp"
@@ -290,6 +291,249 @@ namespace AirPodsPackets
         static const QByteArray DISABLED = Type::DISABLED;
         static const QByteArray HEADER = Type::HEADER;
         inline std::optional<bool> parseState(const QByteArray &data) { return Type::parseState(data); }
+    }
+
+    // Personal Protective Equipment / Loud Sound Cap Level (0x38: dB SPL, e.g. 75..100, default 82 = 0x52)
+    namespace PpeCapLevel
+    {
+        static const QByteArray HEADER = ControlCommand::HEADER + static_cast<char>(0x38);
+        inline QByteArray getPacket(quint8 dbLevel)
+        {
+            return ControlCommand::createCommand(0x38, qBound<quint8>(75, dbLevel, 100));
+        }
+        inline std::optional<quint8> parseLevel(const QByteArray &data)
+        {
+            if (!data.startsWith(HEADER) || data.size() < HEADER.size() + 1)
+                return std::nullopt;
+            quint8 v = static_cast<quint8>(data.at(HEADER.size()));
+            return (v >= 50 && v <= 120) ? std::optional<quint8>(v) : std::nullopt;
+        }
+    }
+
+    // RTBuddy (Opcode 0x17) SensorDataWX (descriptor 0x00100000) SPL0 (service 17) Sound Pressure Telemetry
+    namespace SoundPressure
+    {
+        static const QByteArray RTBUDDY_HEADER = QByteArray::fromHex("040004001700");
+        static constexpr quint32 DESCRIPTOR_SENSOR_DATA_WX = 0x00100000u;
+        static constexpr quint32 SENSOR_SERVICE_SPL0 = 17u;
+
+        struct SplTelemetry
+        {
+            quint32 seq = 0;
+            QByteArray rawPayload;
+            std::optional<double> dbSpl;
+        };
+
+        inline void appendVarint(QByteArray &out, quint64 value)
+        {
+            while (value >= 0x80)
+            {
+                out.append(static_cast<char>((value & 0x7F) | 0x80));
+                value >>= 7;
+            }
+            out.append(static_cast<char>(value & 0x7F));
+        }
+
+        inline bool readVarint(const QByteArray &buf, int &pos, quint64 &value)
+        {
+            value = 0;
+            int shift = 0;
+            while (pos < buf.size() && shift < 64)
+            {
+                quint8 b = static_cast<quint8>(buf.at(pos++));
+                value |= static_cast<quint64>(b & 0x7F) << shift;
+                if ((b & 0x80) == 0)
+                    return true;
+                shift += 7;
+            }
+            return false;
+        }
+
+        inline QByteArray createSplSubscriptionPacket(quint32 seq, quint32 intervalMicros = 500000u)
+        {
+            // Configuration: [enable(0x01 or 0x00), intervalMicros uint32 LE]
+            QByteArray config;
+            config.append(static_cast<char>(intervalMicros > 0 ? 0x01 : 0x00));
+            config.append(static_cast<char>(intervalMicros & 0xFF));
+            config.append(static_cast<char>((intervalMicros >> 8) & 0xFF));
+            config.append(static_cast<char>((intervalMicros >> 16) & 0xFF));
+            config.append(static_cast<char>((intervalMicros >> 24) & 0xFF));
+
+            // Inner protobuf: SensorServiceSetting { service=17(SPL0), setting=2, configuration=config }
+            QByteArray settingProto;
+            settingProto.append(static_cast<char>(0x08)); // field 1, varint
+            appendVarint(settingProto, SENSOR_SERVICE_SPL0);
+            settingProto.append(static_cast<char>(0x10)); // field 2, varint
+            appendVarint(settingProto, 2);
+            settingProto.append(static_cast<char>(0x1A)); // field 3, length-delimited
+            appendVarint(settingProto, static_cast<quint64>(config.size()));
+            settingProto.append(config);
+
+            // Outer protobuf: SensorDataWX { seq=seq, service_settings=settingProto }
+            QByteArray wxProto;
+            if (seq > 0)
+            {
+                wxProto.append(static_cast<char>(0x08)); // field 1, varint
+                appendVarint(wxProto, seq);
+            }
+            wxProto.append(static_cast<char>(0x42)); // field 8, length-delimited
+            appendVarint(wxProto, static_cast<quint64>(settingProto.size()));
+            wxProto.append(settingProto);
+
+            // RTBuddy frame: header(6) + descriptor(4 LE) + length(2 LE) + wxProto
+            QByteArray packet;
+            packet.reserve(RTBUDDY_HEADER.size() + 6 + wxProto.size());
+            packet.append(RTBUDDY_HEADER);
+            packet.append(static_cast<char>(DESCRIPTOR_SENSOR_DATA_WX & 0xFF));
+            packet.append(static_cast<char>((DESCRIPTOR_SENSOR_DATA_WX >> 8) & 0xFF));
+            packet.append(static_cast<char>((DESCRIPTOR_SENSOR_DATA_WX >> 16) & 0xFF));
+            packet.append(static_cast<char>((DESCRIPTOR_SENSOR_DATA_WX >> 24) & 0xFF));
+            const quint16 len = static_cast<quint16>(wxProto.size());
+            packet.append(static_cast<char>(len & 0xFF));
+            packet.append(static_cast<char>((len >> 8) & 0xFF));
+            packet.append(wxProto);
+            return packet;
+        }
+
+        inline std::optional<SplTelemetry> parseSplTelemetry(const QByteArray &data)
+        {
+            if (!data.startsWith(RTBUDDY_HEADER) || data.size() < 12)
+                return std::nullopt;
+
+            const quint32 descriptor =
+                static_cast<quint32>(static_cast<quint8>(data.at(6))) |
+                (static_cast<quint32>(static_cast<quint8>(data.at(7))) << 8) |
+                (static_cast<quint32>(static_cast<quint8>(data.at(8))) << 16) |
+                (static_cast<quint32>(static_cast<quint8>(data.at(9))) << 24);
+            if (descriptor != DESCRIPTOR_SENSOR_DATA_WX)
+                return std::nullopt;
+
+            const quint16 payloadLen =
+                static_cast<quint16>(static_cast<quint8>(data.at(10))) |
+                (static_cast<quint16>(static_cast<quint8>(data.at(11))) << 8);
+            if (data.size() < 12 + payloadLen)
+                return std::nullopt;
+
+            const QByteArray wx = data.mid(12, payloadLen);
+            quint32 seq = 0;
+            QByteArray commandBytes;
+
+            int pos = 0;
+            while (pos < wx.size())
+            {
+                quint64 tag = 0;
+                if (!readVarint(wx, pos, tag))
+                    break;
+                const quint32 fieldNum = static_cast<quint32>(tag >> 3);
+                const quint32 wireType = static_cast<quint32>(tag & 0x07);
+                if (wireType == 0)
+                {
+                    quint64 val = 0;
+                    if (!readVarint(wx, pos, val))
+                        break;
+                    if (fieldNum == 1)
+                        seq = static_cast<quint32>(val);
+                }
+                else if (wireType == 2)
+                {
+                    quint64 len = 0;
+                    if (!readVarint(wx, pos, len) || pos + static_cast<int>(len) > wx.size())
+                        break;
+                    if (fieldNum == 7)
+                        commandBytes = wx.mid(pos, static_cast<int>(len));
+                    pos += static_cast<int>(len);
+                }
+                else if (wireType == 5)
+                {
+                    pos += 4;
+                }
+                else if (wireType == 1)
+                {
+                    pos += 8;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (commandBytes.isEmpty())
+                return std::nullopt;
+
+            // Parse SensorCommand { service = field 1, payload = field 3 }
+            quint32 service = 0;
+            QByteArray sensorPayload;
+            int cpos = 0;
+            while (cpos < commandBytes.size())
+            {
+                quint64 tag = 0;
+                if (!readVarint(commandBytes, cpos, tag))
+                    break;
+                const quint32 fieldNum = static_cast<quint32>(tag >> 3);
+                const quint32 wireType = static_cast<quint32>(tag & 0x07);
+                if (wireType == 0)
+                {
+                    quint64 val = 0;
+                    if (!readVarint(commandBytes, cpos, val))
+                        break;
+                    if (fieldNum == 1)
+                        service = static_cast<quint32>(val);
+                }
+                else if (wireType == 2)
+                {
+                    quint64 len = 0;
+                    if (!readVarint(commandBytes, cpos, len) || cpos + static_cast<int>(len) > commandBytes.size())
+                        break;
+                    if (fieldNum == 3)
+                        sensorPayload = commandBytes.mid(cpos, static_cast<int>(len));
+                    cpos += static_cast<int>(len);
+                }
+                else if (wireType == 5)
+                {
+                    cpos += 4;
+                }
+                else if (wireType == 1)
+                {
+                    cpos += 8;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (service != SENSOR_SERVICE_SPL0 || sensorPayload.isEmpty())
+                return std::nullopt;
+
+            SplTelemetry out;
+            out.seq = seq;
+            out.rawPayload = sensorPayload;
+
+            // Decode dB SPL if payload carries a 4-byte LE IEEE-754 float or direct byte level
+            if (sensorPayload.size() >= 4)
+            {
+                float f = 0.0f;
+                memcpy(&f, sensorPayload.constData(), sizeof(float));
+                if (f >= 20.0f && f <= 130.0f)
+                {
+                    out.dbSpl = static_cast<double>(f);
+                }
+            }
+            if (!out.dbSpl.has_value() && sensorPayload.size() >= 2)
+            {
+                quint8 b = static_cast<quint8>(sensorPayload.at(1));
+                if (b >= 20 && b <= 125)
+                    out.dbSpl = static_cast<double>(b);
+            }
+            else if (!out.dbSpl.has_value() && sensorPayload.size() == 1)
+            {
+                quint8 b = static_cast<quint8>(sensorPayload.at(0));
+                if (b >= 20 && b <= 125)
+                    out.dbSpl = static_cast<double>(b);
+            }
+
+            return out;
+        }
     }
 
     // Stem Raw Gesture Config (0x39: single=0x01, double=0x02, triple=0x04, long=0x08)
