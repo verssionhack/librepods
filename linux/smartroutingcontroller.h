@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QList>
+#include <QMap>
 #include <QString>
 #include <QTimer>
 #include <optional>
@@ -44,6 +45,7 @@ public:
     bool requestTakeOver(bool manual = false, bool reverse = false, bool budsInEar = true);
 
     void reset();
+    void resetConnectionState();
 
     static bool isVendorIdSpoofed(const QString &confPath = QStringLiteral("/etc/bluetooth/main.conf"));
 
@@ -73,6 +75,7 @@ private:
     bool m_disconnectedBecauseReversed = false;
 
     QList<AirPodsPackets::SmartRouting::ConnectedDevice> m_connectedDevices;
+    QMap<QString, QString> m_knownPeerTypes; // Persists MAC -> friendly name across 3+ device reconnects
     std::optional<AirPodsPackets::SmartRouting::AudioSource> m_audioSource;
     QTimer *m_ownershipCooldownTimer = nullptr;
     QTimer *m_activateAudioTimer = nullptr;

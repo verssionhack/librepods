@@ -284,7 +284,9 @@ ApplicationWindow {
                             Label {
                                 text: airPodsTrayApp.airpodsConnected
                                       ? (airPodsTrayApp.ownsConnection ? qsTr("Connected · Active Audio Output") : qsTr("Connected · Audio on Another Device"))
-                                      : qsTr("Not connected — open your AirPods case near this computer")
+                                      : (airPodsTrayApp.bleNearbyInEar
+                                         ? qsTr("Nearby via BLE (In Ear) · Play media to switch here automatically")
+                                         : qsTr("Not connected — open your AirPods case near this computer"))
                                 font.pixelSize: 12
                                 color: mainWindow.textSecondary
                             }
@@ -1004,6 +1006,15 @@ ApplicationWindow {
                                 MacSwitch {
                                     checked: airPodsTrayApp.autoSwitchEnabled
                                     onToggled: airPodsTrayApp.autoSwitchEnabled = checked
+                                }
+                            }
+
+                            MacSettingRow {
+                                title: qsTr("Unlimited Devices Mode (3+ Devices via BLE)")
+                                subtitle: qsTr("Bypass AirPods' 2-connection hardware limit by freeing the idle Bluetooth slot after yielding and auto-reconnecting via BLE on playback")
+                                MacSwitch {
+                                    checked: airPodsTrayApp.unlimitedDevicesMode
+                                    onToggled: airPodsTrayApp.unlimitedDevicesMode = checked
                                 }
                             }
 

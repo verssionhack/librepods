@@ -65,6 +65,8 @@ class AirPodsTrayApp : public QObject {
     Q_PROPERTY(SoundLevelMonitor *soundLevelMonitor READ soundLevelMonitor CONSTANT)
     Q_PROPERTY(bool hardwareSplEnabled READ hardwareSplEnabled WRITE setHardwareSplEnabled NOTIFY hardwareSplEnabledChanged)
     Q_PROPERTY(int statusBarMode READ statusBarMode WRITE setStatusBarMode NOTIFY statusBarModeChanged)
+    Q_PROPERTY(bool unlimitedDevicesMode READ unlimitedDevicesMode WRITE setUnlimitedDevicesMode NOTIFY unlimitedDevicesModeChanged)
+    Q_PROPERTY(bool bleNearbyInEar READ bleNearbyInEar NOTIFY blePresenceChanged)
 
 public:
     AirPodsTrayApp(bool debugMode, bool hideOnStart, QQmlApplicationEngine *parent = nullptr)
@@ -76,6 +78,8 @@ public:
         , m_soundLevelMonitor(new SoundLevelMonitor(this))
         , m_txTimer(new QTimer(this))
         , m_splSyncTimer(new QTimer(this))
+        , m_idleSlotReleaseTimer(new QTimer(this))
+        , m_pendingTakeOverTimer(new QTimer(this))
         , m_vendorIdSpoofed(SmartRoutingController::isVendorIdSpoofed())
     {
         QLoggingCategory::setFilterRules(QString("librepods.debug=%1").arg(debugMode ? "true" : "false"));
@@ -132,6 +136,7 @@ public:
         // Load settings
         CrossDevice.isEnabled = loadCrossDeviceEnabled();
         m_smartRouting->setEnabled(loadAutoSwitchEnabled());
+        m_unlimitedDevicesMode = m_settings->value("smartrouting/unlimitedDevices", true).toBool();
         m_showCasePopup = loadShowCasePopup();
         m_autoConnectOnCaseOpen = loadAutoConnectOnCaseOpen();
         m_pauseOnCaseClose = loadPauseOnCaseClose();
@@ -169,15 +174,33 @@ public:
                     LOG_INFO("Yielding AirPods audio to " << peerName);
                     mediaController->pauseAllMedia();
                     mediaController->removeAudioOutputDevice();
+                    if (m_unlimitedDevicesMode && areAirpodsConnected()) {
+                        LOG_INFO("Unlimited-device mode: scheduling Classic BT slot release in 15s while keeping BLE active");
+                        m_idleSlotReleaseTimer->start();
+                    }
                 });
         connect(m_smartRouting, &SmartRoutingController::activateAudioRequested,
                 this, [this]() {
+                    m_idleSlotReleaseTimer->stop();
                     mediaController->activateA2dpProfile(/*forceReset=*/true);
                 });
         connect(m_smartRouting, &SmartRoutingController::showNotificationRequested,
                 trayManager, &TrayIconManager::showNotification);
         connect(m_smartRouting, &SmartRoutingController::stateChanged,
                 this, &AirPodsTrayApp::smartRoutingStateChanged);
+
+        // Idle Classic BT slot release timer (frees AirPods' 2nd ACL slot for 3rd/4th devices)
+        m_idleSlotReleaseTimer->setSingleShot(true);
+        m_idleSlotReleaseTimer->setInterval(15000);
+        connect(m_idleSlotReleaseTimer, &QTimer::timeout, this, &AirPodsTrayApp::releaseIdleBluetoothSlot);
+
+        // Pending takeover expiration timer (for BLE-assisted reconnect from 3rd+ device)
+        m_pendingTakeOverTimer->setSingleShot(true);
+        m_pendingTakeOverTimer->setInterval(12000);
+        connect(m_pendingTakeOverTimer, &QTimer::timeout, this, [this]() {
+            m_pendingTakeOverAfterConnect = false;
+            m_pendingTakeOverReverse = false;
+        });
 
         QBluetoothLocalDevice localDevice;
         QString localAdapterMac = localDevice.isValid() ? localDevice.address().toString().toUpper() : QString();
@@ -249,6 +272,13 @@ public:
     bool hardwareSplEnabled() const { return m_hardwareSplEnabled; }
     int statusBarMode() const { return trayManager->statusBarMode(); }
     void setStatusBarMode(int mode) { trayManager->setStatusBarMode(mode); }
+    bool unlimitedDevicesMode() const { return m_unlimitedDevicesMode; }
+    bool bleNearbyInEar() const
+    {
+        if (!m_blePodsInEar || m_lastBleSeenMs <= 0)
+            return false;
+        return (QDateTime::currentMSecsSinceEpoch() - m_lastBleSeenMs) <= 15000;
+    }
 
     QString formatStatusLine() const
     {
@@ -562,6 +592,17 @@ public slots:
         emit autoSwitchEnabledChanged(enabled);
     }
 
+    void setUnlimitedDevicesMode(bool enabled)
+    {
+        if (m_unlimitedDevicesMode == enabled)
+            return;
+        m_unlimitedDevicesMode = enabled;
+        m_settings->setValue("smartrouting/unlimitedDevices", enabled);
+        if (!enabled)
+            m_idleSlotReleaseTimer->stop();
+        emit unlimitedDevicesModeChanged(enabled);
+    }
+
     void setShowCasePopup(bool enabled)
     {
         if (m_showCasePopup == enabled) return;
@@ -802,17 +843,22 @@ public slots:
 
     void takeOverAudio(bool reverse = false)
     {
+        m_idleSlotReleaseTimer->stop();
         if (areAirpodsConnected())
         {
             m_smartRouting->requestTakeOver(/*manual=*/true, /*reverse=*/reverse, /*budsInEar=*/true);
         }
-        else if (!m_deviceInfo->bluetoothAddress().isEmpty())
+        else if (!m_deviceInfo->savedBluetoothAddress().isEmpty())
         {
-            connectToAirPods(true);
+            LOG_INFO("AirPods not currently connected on Classic BT; reconnecting for 3+-device takeover");
+            m_pendingTakeOverAfterConnect = true;
+            m_pendingTakeOverReverse = reverse;
+            m_pendingTakeOverTimer->start();
+            connectSavedAirPods();
         }
         else
         {
-            LOG_WARN("Cannot switch audio: AirPods are not connected");
+            LOG_WARN("Cannot switch audio: no saved AirPods Bluetooth address");
         }
     }
 
@@ -1001,9 +1047,10 @@ private slots:
             LOG_DEBUG("AIRPODS_DISCONNECTED packet written: " << AirPodsPackets::Connection::AIRPODS_DISCONNECTED.toHex());
         }
 
-        // Clear the device name and model
+        // Clear the device name and model (preserve learned multi-device peer names across 3+ device slot hops)
+        m_idleSlotReleaseTimer->stop();
         m_soundLevelMonitor->stopMonitoring();
-        m_smartRouting->reset();
+        m_smartRouting->resetConnectionState();
         m_deviceInfo->reset();
         m_bleManager->startScan();
         emit airPodsStatusChanged();
@@ -1173,6 +1220,10 @@ private slots:
         // Apple Multi-Device / Smart Routing packets (OwnsConnection, ConnectedDevices, AudioSource, SmartRoutingResp)
         else if (m_smartRouting->handlePacket(data))
         {
+            if (m_pendingTakeOverAfterConnect && data.startsWith(AirPodsPackets::SmartRouting::CONNECTED_DEVICES_HEADER))
+            {
+                completePendingTakeOver();
+            }
             return;
         }
         // Magic Cloud Keys Response
@@ -1241,8 +1292,12 @@ private slots:
             initiateMagicPairing();
             m_deviceInfo->saveToSettings(*m_settings);
             mediaController->setConnectedDeviceMacAddress(m_deviceInfo->bluetoothAddress().replace(":", "_"));
-            if (m_deviceInfo->getEarDetection()->oneOrMorePodsInEar() &&
-                m_smartRouting->shouldActivateAudioOnEarDetection()) // AirPods get added as output device only after this
+            if (m_pendingTakeOverAfterConnect)
+            {
+                completePendingTakeOver();
+            }
+            else if (m_deviceInfo->getEarDetection()->oneOrMorePodsInEar() &&
+                     m_smartRouting->shouldActivateAudioOnEarDetection()) // AirPods get added as output device only after this
             {
                 mediaController->activateA2dpProfile();
             }
@@ -1397,8 +1452,63 @@ private slots:
             otherConnectedDevicesSummary());
     }
 
+    void completePendingTakeOver()
+    {
+        if (!m_pendingTakeOverAfterConnect)
+            return;
+
+        const bool reverse = m_pendingTakeOverReverse;
+        m_pendingTakeOverAfterConnect = false;
+        m_pendingTakeOverReverse = false;
+        m_pendingTakeOverTimer->stop();
+
+        LOG_INFO("Completing pending 3+-device takeover after Classic BT reconnect (reverse=" << reverse << ")");
+        QTimer::singleShot(350, this, [this, reverse]() {
+            if (areAirpodsConnected())
+            {
+                m_smartRouting->requestTakeOver(/*manual=*/true, /*reverse=*/reverse, /*budsInEar=*/true);
+            }
+        });
+    }
+
+    void releaseIdleBluetoothSlot()
+    {
+        if (!m_unlimitedDevicesMode || !areAirpodsConnected())
+            return;
+
+        if (ownsConnection())
+        {
+            LOG_DEBUG("We own connection; cancelling idle BT slot release");
+            return;
+        }
+
+        if (mediaController->getCurrentMediaState() == MediaController::Playing)
+        {
+            LOG_DEBUG("Local media is playing; cancelling idle BT slot release");
+            return;
+        }
+
+        const QString addr = m_deviceInfo->savedBluetoothAddress();
+        if (addr.isEmpty())
+            return;
+
+        LOG_INFO("Freeing Classic Bluetooth ACL slot (" << addr << ") for 3+ device switching; BLE presence remains active");
+        if (socket && socket->isOpen())
+        {
+            socket->close();
+        }
+        QProcess::startDetached(QStringLiteral("bluetoothctl"), QStringList{QStringLiteral("disconnect"), addr});
+    }
+
     void syncSoundLevelMonitor()
     {
+        const bool currentBleInEar = bleNearbyInEar();
+        if (currentBleInEar != m_lastReportedBleInEar)
+        {
+            m_lastReportedBleInEar = currentBleInEar;
+            emit blePresenceChanged();
+        }
+
         if (!areAirpodsConnected())
         {
             if (m_soundLevelMonitor->isActive())
@@ -1544,6 +1654,17 @@ private slots:
 
     void applyBleDeviceUpdate(const BleInfo &device)
     {
+        const bool prevBleInEar = bleNearbyInEar();
+        m_lastBleSeenMs = QDateTime::currentMSecsSinceEpoch();
+        m_blePodsInEar = (device.isPrimaryInEar || device.isSecondaryInEar);
+        m_bleConnectionState = device.connectionState;
+        const bool nowBleInEar = bleNearbyInEar();
+        if (nowBleInEar != prevBleInEar)
+        {
+            m_lastReportedBleInEar = nowBleInEar;
+            emit blePresenceChanged();
+        }
+
         if (device.modelName != AirPodsModel::Unknown)
             m_deviceInfo->setModel(device.modelName);
 
@@ -1613,11 +1734,22 @@ public:
     void handleMediaStateChange(MediaController::MediaState state) {
         if (state == MediaController::MediaState::Playing) {
             if (areAirpodsConnected()) {
+                m_idleSlotReleaseTimer->stop();
                 LOG_INFO("Media started playing while AirPods connected; checking Apple/Multi-device takeover");
                 m_smartRouting->requestTakeOver(
                     /*manual=*/false,
                     /*reverse=*/false,
                     /*budsInEar=*/m_deviceInfo->getEarDetection()->oneOrMorePodsInEar());
+            } else if (m_smartRouting->isEnabled() && m_unlimitedDevicesMode &&
+                       !m_deviceInfo->savedBluetoothAddress().isEmpty() &&
+                       bleNearbyInEar() &&
+                       m_bleConnectionState != BleInfo::ConnectionState::CALL &&
+                       m_bleConnectionState != BleInfo::ConnectionState::RINGING) {
+                LOG_INFO("Media started playing while AirPods nearby in-ear via BLE (3+-device handoff); reconnecting and taking over");
+                m_pendingTakeOverAfterConnect = true;
+                m_pendingTakeOverReverse = false;
+                m_pendingTakeOverTimer->start();
+                connectSavedAirPods();
             } else if (CrossDevice.isEnabled) {
                 LOG_INFO("Media started playing, sending disconnect request to Android and taking over audio");
                 sendDisconnectRequestToAndroid();
@@ -1709,6 +1841,8 @@ signals:
     void stemTrackControlEnabledChanged(bool enabled);
     void hardwareSplEnabledChanged(bool enabled);
     void statusBarModeChanged(int mode);
+    void unlimitedDevicesModeChanged(bool enabled);
+    void blePresenceChanged();
     void showCasePopupRequested();
     void hideCasePopupRequested();
 
@@ -1731,9 +1865,18 @@ private:
     SoundLevelMonitor *m_soundLevelMonitor = nullptr;
     QTimer *m_txTimer = nullptr;
     QTimer *m_splSyncTimer = nullptr;
+    QTimer *m_idleSlotReleaseTimer = nullptr;
+    QTimer *m_pendingTakeOverTimer = nullptr;
     QQueue<QPair<QByteArray, QString>> m_txQueue;
     bool m_notificationsRequested = false;
     bool m_vendorIdSpoofed = false;
+    bool m_unlimitedDevicesMode = true;
+    bool m_pendingTakeOverAfterConnect = false;
+    bool m_pendingTakeOverReverse = false;
+    qint64 m_lastBleSeenMs = 0;
+    bool m_blePodsInEar = false;
+    bool m_lastReportedBleInEar = false;
+    BleInfo::ConnectionState m_bleConnectionState = BleInfo::ConnectionState::UNKNOWN;
     bool m_showCasePopup = true;
     bool m_autoConnectOnCaseOpen = true;
     bool m_pauseOnCaseClose = true;

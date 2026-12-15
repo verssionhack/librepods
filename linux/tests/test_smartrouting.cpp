@@ -325,6 +325,17 @@ static int testStateMachineFlows()
     CHECK(ctrl.handlePacket(audioNone), "AudioSource None should be handled");
     CHECK(!ctrl.disconnectedBecauseReversed(), "AudioSource None should clear reversed flag");
 
+    // Step 6b: 3+ device slot hop via resetConnectionState preserves learned peer types across reconnects
+    ctrl.resetConnectionState();
+    CHECK(!ctrl.hasOtherConnectedDevices(), "resetConnectionState should clear active connected list");
+    QByteArray reconnectPkt = QByteArray::fromHex(
+        "040004002e00000002"
+        "1122334455660100"
+        "aabbccddeeff0100");
+    CHECK(ctrl.handlePacket(reconnectPkt), "Reconnect ConnectedDevices should be handled");
+    CHECK(ctrl.otherConnectedDevicesSummary().contains("iPhone"),
+          "Known peer name (iPhone) should persist across 3+ device slot reconnects");
+
     // Step 7: VendorID spoofing config detection
     QTemporaryFile conf;
     CHECK(conf.open(), "Temp conf should open");

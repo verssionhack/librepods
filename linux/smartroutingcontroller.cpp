@@ -193,15 +193,23 @@ void SmartRoutingController::handleConnectedDevices(const QList<ConnectedDevice>
     const QList<ConnectedDevice> oldDevices = m_connectedDevices;
     QList<ConnectedDevice> updatedDevices = devices;
 
-    // Preserve previously learned device names/types across updates.
+    // Preserve previously learned device names/types across updates and reconnects (3+ devices).
     for (auto &newDev : updatedDevices)
     {
-        for (const auto &oldDev : oldDevices)
+        if (m_knownPeerTypes.contains(newDev.mac))
         {
-            if (oldDev.mac == newDev.mac && !oldDev.deviceType.isEmpty())
+            newDev.deviceType = m_knownPeerTypes.value(newDev.mac);
+        }
+        else
+        {
+            for (const auto &oldDev : oldDevices)
             {
-                newDev.deviceType = oldDev.deviceType;
-                break;
+                if (oldDev.mac == newDev.mac && !oldDev.deviceType.isEmpty())
+                {
+                    newDev.deviceType = oldDev.deviceType;
+                    m_knownPeerTypes.insert(newDev.mac, oldDev.deviceType);
+                    break;
+                }
             }
         }
         LOG_INFO("Connected AirPods peer: " << newDev.mac
@@ -276,6 +284,7 @@ void SmartRoutingController::handleSmartRoutingResponse(const SmartRoutingRespon
 {
     if (!response.detectedDeviceType.isEmpty())
     {
+        m_knownPeerTypes.insert(response.senderMac, response.detectedDeviceType);
         for (auto &dev : m_connectedDevices)
         {
             if (dev.mac == response.senderMac)
@@ -415,6 +424,12 @@ bool SmartRoutingController::requestTakeOver(bool manual, bool reverse, bool bud
 
 void SmartRoutingController::reset()
 {
+    resetConnectionState();
+    m_knownPeerTypes.clear();
+}
+
+void SmartRoutingController::resetConnectionState()
+{
     m_ownershipCooldownTimer->stop();
     m_activateAudioTimer->stop();
     m_ownsConnection = false;
@@ -439,6 +454,8 @@ QString SmartRoutingController::deviceLabelForMac(const QString &mac, const QStr
         if (dev.mac == mac && !dev.deviceType.isEmpty())
             return dev.deviceType;
     }
+    if (m_knownPeerTypes.contains(mac))
+        return m_knownPeerTypes.value(mac);
     if (!fallback.isEmpty())
         return fallback;
     return tr("Other device");
