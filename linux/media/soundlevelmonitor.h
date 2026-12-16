@@ -45,7 +45,7 @@ public:
     void reportHardwareSpl(double dbSpl);
     void resetStats();
 
-    static double computeCalibratedSplDb(double peakAmplitude, int sinkVolumePercent);
+    static double computeCalibratedSplDb(double rmsAmplitude, int sinkVolumePercent);
     static QString categoryForDb(int db);
 
 signals:

@@ -185,7 +185,7 @@ Window {
                 }
 
                 MacButton {
-                    visible: airPodsTrayApp.airpodsConnected && (airPodsTrayApp.hasOtherConnectedDevices || !airPodsTrayApp.ownsConnection)
+                    visible: airPodsTrayApp.airpodsConnected && !airPodsTrayApp.ownsConnection
                     Layout.fillWidth: true
                     primary: true
                     text: qsTr("Switch Audio Here")
@@ -196,7 +196,7 @@ Window {
                 }
 
                 Rectangle {
-                    visible: airPodsTrayApp.airpodsConnected && !airPodsTrayApp.hasOtherConnectedDevices && airPodsTrayApp.ownsConnection
+                    visible: airPodsTrayApp.airpodsConnected && airPodsTrayApp.ownsConnection
                     Layout.fillWidth: true
                     height: 28
                     radius: 8

@@ -231,11 +231,13 @@ static int testPacketBuildersAndParsers()
     CHECK(parsedSpl->dbSpl.has_value() && *parsedSpl->dbSpl > 76.0 && *parsedSpl->dbSpl < 77.0,
           "SPL0 float dB decoding mismatch");
 
-    // SoundLevelMonitor calibrated dB math & categories
+    // SoundLevelMonitor calibrated dB math (true RMS) & categories
     CHECK(SoundLevelMonitor::computeCalibratedSplDb(0.0, 50) == 0.0, "Silence should report 0 dB");
-    const double midDb = SoundLevelMonitor::computeCalibratedSplDb(0.4, 50);
-    const double highDb = SoundLevelMonitor::computeCalibratedSplDb(0.4, 100);
-    CHECK(midDb > 65.0 && midDb < 78.0, "50% volume music should sit in OK range (~72 dB)");
+    const double quietDb = SoundLevelMonitor::computeCalibratedSplDb(0.06, 36);
+    const double midDb = SoundLevelMonitor::computeCalibratedSplDb(0.12, 50);
+    const double highDb = SoundLevelMonitor::computeCalibratedSplDb(0.12, 100);
+    CHECK(quietDb > 50.0 && quietDb < 65.0, "36% volume music should sit in quiet OK range (~57 dB)");
+    CHECK(midDb > 65.0 && midDb < 78.0, "50% volume music should sit in OK range (~71 dB)");
     CHECK(highDb > 85.0 && highDb < 95.0, "100% volume music should sit in Loud/High range (~90 dB)");
     CHECK(SoundLevelMonitor::categoryForDb(0) == "Silent", "Category 0 mismatch");
     CHECK(SoundLevelMonitor::categoryForDb(72) == "OK", "Category 72 mismatch");

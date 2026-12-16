@@ -282,11 +282,39 @@ void BleManager::processDeviceInfo(const QBluetoothDeviceInfo &info)
             m_lastVerifiedDevice = deviceInfo;
             m_lastVerifiedBroadcastMs = QDateTime::currentMSecsSinceEpoch();
 
+            // Only evaluate case lid open/close transitions when at least one pod is in the case.
+            // While worn in-ear, lidIndicator bit 3 stays 0 and brief BLE scan gaps would otherwise
+            // repeatedly trigger false OPEN events and reopen CasePopup.
+            const bool podInCase = deviceInfo.isThisPodInTheCase || deviceInfo.isOnePodInCase || deviceInfo.areBothPodsInCase;
+            if (!podInCase)
+            {
+                if (m_currentLidOpen.value_or(false))
+                {
+                    m_currentLidOpen = false;
+                    emit lidStateChanged(false, deviceInfo);
+                }
+                return;
+            }
+
             const bool lidOpen = (deviceInfo.lidState == BleInfo::LidState::OPEN);
-            if (!m_currentLidOpen.has_value() || m_currentLidOpen.value() != lidOpen)
+            const bool counterChanged = m_lastLidOpenCounter.has_value() &&
+                                        m_lastLidOpenCounter.value() != deviceInfo.lidOpenCounter;
+            m_lastLidOpenCounter = deviceInfo.lidOpenCounter;
+
+            if (!m_currentLidOpen.has_value())
             {
                 m_currentLidOpen = lidOpen;
-                LOG_INFO("AirPods case lid state changed: " << (lidOpen ? "OPEN" : "CLOSED"));
+                if (lidOpen && deviceInfo.connectionState == BleInfo::ConnectionState::DISCONNECTED)
+                {
+                    LOG_INFO("AirPods case detected OPEN (disconnected)");
+                    emit lidStateChanged(true, deviceInfo);
+                }
+            }
+            else if (m_currentLidOpen.value() != lidOpen || (lidOpen && counterChanged))
+            {
+                m_currentLidOpen = lidOpen;
+                LOG_INFO("AirPods case lid state changed: " << (lidOpen ? "OPEN" : "CLOSED")
+                         << " (counter=" << deviceInfo.lidOpenCounter << ")");
                 emit lidStateChanged(lidOpen, deviceInfo);
             }
         }

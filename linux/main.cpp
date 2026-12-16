@@ -136,7 +136,7 @@ public:
         m_autoConnectOnCaseOpen = loadAutoConnectOnCaseOpen();
         m_pauseOnCaseClose = loadPauseOnCaseClose();
         m_stemTrackControlEnabled = loadStemTrackControlEnabled();
-        m_hardwareSplEnabled = m_settings->value("audio/hardwareSpl", true).toBool();
+        m_hardwareSplEnabled = m_settings->value("audio/hardwareSpl", false).toBool();
         m_soundLevelMonitor->setCapLevelDb(m_settings->value("audio/ppeCapLevel", 82).toInt());
         m_deviceInfo->setPpeCapLevel(m_soundLevelMonitor->capLevelDb());
         m_soundLevelMonitor->setAutoLimitEnabled(m_settings->value("audio/autoLimitAtCap", false).toBool());
@@ -1588,11 +1588,13 @@ private slots:
 
         if (lidOpen)
         {
-            if (m_showCasePopup)
+            const bool podInCase = device.isThisPodInTheCase || device.isOnePodInCase || device.areBothPodsInCase;
+            if (m_showCasePopup && podInCase)
             {
                 emit showCasePopupRequested();
             }
-            if (m_autoConnectOnCaseOpen && !areAirpodsConnected())
+            if (m_autoConnectOnCaseOpen && !areAirpodsConnected() && podInCase &&
+                device.connectionState == BleInfo::ConnectionState::DISCONNECTED)
             {
                 connectSavedAirPods();
             }
@@ -1738,7 +1740,7 @@ private:
     bool m_autoConnectOnCaseOpen = true;
     bool m_pauseOnCaseClose = true;
     bool m_stemTrackControlEnabled = false;
-    bool m_hardwareSplEnabled = true;
+    bool m_hardwareSplEnabled = false;
     quint32 m_rtBuddySeq = 0;
     qint64 m_lastAutoConnectAttemptMs = 0;
     QString m_phoneMacStatus;

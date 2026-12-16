@@ -66,22 +66,21 @@ void SoundLevelMonitor::resetStats()
     emit levelChanged();
 }
 
-double SoundLevelMonitor::computeCalibratedSplDb(double peakAmplitude, int sinkVolumePercent)
+double SoundLevelMonitor::computeCalibratedSplDb(double rmsAmplitude, int sinkVolumePercent)
 {
-    if (peakAmplitude <= 0.0005 || sinkVolumePercent <= 0)
+    if (rmsAmplitude <= 0.0001 || sinkVolumePercent <= 0)
         return 0.0;
 
-    const double clampedAmp = std::clamp(peakAmplitude, 1e-5, 1.0);
+    const double clampedRms = std::clamp(rmsAmplitude, 1e-5, 1.0);
     const double clampedVol = std::clamp(static_cast<double>(sinkVolumePercent), 1.0, 150.0);
 
     // PulseAudio/PipeWire uses a cubic volume curve: dB = 60 * log10(vol / 100)
-    // Calibrated against AirPods Pro sensitivity (~104 dB SPL @ 0 dBFS, 100% vol, -6 dB peak-to-RMS offset)
-    constexpr double kAirPodsRefSplDb = 104.0;
-    constexpr double kPeakToRmsOffsetDb = 6.0;
+    // Calibrated against AirPods Pro acoustic output (~108 dB SPL at 0 dBFS RMS, 100% volume)
+    constexpr double kAirPodsRefSplDb = 108.0;
 
-    const double signalDbfs = 20.0 * std::log10(clampedAmp);
+    const double signalDbfs = 20.0 * std::log10(clampedRms);
     const double volumeGainDb = 60.0 * std::log10(clampedVol / 100.0);
-    const double spl = kAirPodsRefSplDb - kPeakToRmsOffsetDb + signalDbfs + volumeGainDb;
+    const double spl = kAirPodsRefSplDb + signalDbfs + volumeGainDb;
 
     return std::clamp(spl, 25.0, 115.0);
 }
@@ -171,9 +170,11 @@ bool SoundLevelMonitor::connectMonitorStream(const QString &monitorSource)
         pa_threaded_mainloop_wait(m_mainloop);
     }
 
+    // Use standard 48 kHz mono float32 with 40ms fragsize (PipeWire bluez monitor nodes
+    // stall on PA_STREAM_PEAK_DETECT at 25 Hz, whereas standard 48 kHz streams reliably).
     pa_sample_spec ss;
     ss.format = PA_SAMPLE_FLOAT32LE;
-    ss.rate = 25;
+    ss.rate = 48000;
     ss.channels = 1;
 
     m_stream = pa_stream_new(m_context, "AirPods SPL Meter", &ss, nullptr);
@@ -188,13 +189,13 @@ bool SoundLevelMonitor::connectMonitorStream(const QString &monitorSource)
 
     pa_buffer_attr attr;
     attr.maxlength = static_cast<uint32_t>(-1);
-    attr.fragsize = sizeof(float);
+    attr.fragsize = static_cast<uint32_t>(pa_usec_to_bytes(40000, &ss));
     attr.tlength = static_cast<uint32_t>(-1);
     attr.prebuf = static_cast<uint32_t>(-1);
     attr.minreq = static_cast<uint32_t>(-1);
 
     const auto flags = static_cast<pa_stream_flags_t>(
-        PA_STREAM_DONT_MOVE | PA_STREAM_PEAK_DETECT | PA_STREAM_ADJUST_LATENCY);
+        PA_STREAM_DONT_MOVE | PA_STREAM_ADJUST_LATENCY);
 
     if (pa_stream_connect_record(m_stream, monitorSource.toUtf8().constData(), &attr, flags) < 0)
     {
@@ -268,14 +269,24 @@ void SoundLevelMonitor::streamReadCallback(pa_stream *s, size_t nbytes, void *us
     {
         const float *samples = static_cast<const float *>(data);
         const size_t count = len / sizeof(float);
-        float maxAmp = 0.0f;
+        double sumSq = 0.0;
+        size_t validCount = 0;
         for (size_t i = 0; i < count; ++i)
         {
-            float v = std::fabs(samples[i]);
-            if (std::isfinite(v) && v > maxAmp)
-                maxAmp = v;
+            const float v = samples[i];
+            if (std::isfinite(v))
+            {
+                sumSq += static_cast<double>(v) * static_cast<double>(v);
+                ++validCount;
+            }
         }
-        self->m_latestAmplitude.store(maxAmp);
+        if (validCount > 0)
+        {
+            const float rms = static_cast<float>(std::sqrt(sumSq / static_cast<double>(validCount)));
+            const float prev = self->m_latestAmplitude.load();
+            if (rms > prev)
+                self->m_latestAmplitude.store(rms);
+        }
     }
 
     if (len > 0)
