@@ -183,12 +183,9 @@ librepods-ctl
 | `status` | Print one-line status for XFCE GenMon / panels / scripts |
 | `status:json` | Print JSON status for Waybar / Polybar / custom bars |
 
-### Multi-Device Auto-Switching with iOS / macOS (Including 3+ Devices)
+### Multi-Device Auto-Switching with iOS / macOS
 
-LibrePods supports automatic audio switching (AACP Smart Routing / TiPi) between Linux and Apple devices (iPhone, iPad, Mac) as well as other LibrePods devices:
-
-- **2 active devices:** Uses Apple's native simultaneous Bluetooth Multipoint + AACP Smart Routing for instant switching.
-- **3+ devices (Unlimited Devices Mode):** Because AirPods firmware only holds 2 simultaneous Classic Bluetooth links, LibrePods frees its idle Classic Bluetooth slot 15 seconds after yielding audio while keeping BLE presence monitoring active. Starting media playback on Linux while your AirPods are nearby and in-ear automatically reconnects and takes over audio (just like Apple's multi-device handoff).
+LibrePods supports automatic audio switching (AACP Smart Routing / TiPi) between Linux and Apple devices (iPhone, iPad, Mac) as well as other LibrePods devices when up to two devices are connected simultaneously:
 
 1. Configure Apple VendorID spoofing in `/etc/bluetooth/main.conf` under `[General]`:
    ```ini

@@ -104,11 +104,10 @@ private:
     QByteArray m_irk;
     QSet<QString> m_verifiedAddresses;
     std::optional<bool> m_currentLidOpen;
-    std::optional<quint8> m_lastLidOpenCounter;
     BleInfo m_lastVerifiedDevice;
     qint64 m_lastVerifiedBroadcastMs = 0;
 
-    static constexpr qint64 LID_CLOSE_TIMEOUT_MS = 4500;
+    static constexpr qint64 LID_CLOSE_TIMEOUT_MS = 2500;
 };
 
 #endif // BLEMANAGER_H

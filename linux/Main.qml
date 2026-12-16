@@ -284,9 +284,7 @@ ApplicationWindow {
                             Label {
                                 text: airPodsTrayApp.airpodsConnected
                                       ? (airPodsTrayApp.ownsConnection ? qsTr("Connected · Active Audio Output") : qsTr("Connected · Audio on Another Device"))
-                                      : (airPodsTrayApp.bleNearbyInEar
-                                         ? qsTr("Nearby via BLE (In Ear) · Play media to switch here automatically")
-                                         : qsTr("Not connected — open your AirPods case near this computer"))
+                                      : qsTr("Not connected — open your AirPods case near this computer")
                                 font.pixelSize: 12
                                 color: mainWindow.textSecondary
                             }
@@ -1006,24 +1004,6 @@ ApplicationWindow {
                                 MacSwitch {
                                     checked: airPodsTrayApp.autoSwitchEnabled
                                     onToggled: airPodsTrayApp.autoSwitchEnabled = checked
-                                }
-                            }
-
-                            MacSettingRow {
-                                title: qsTr("Unlimited Devices Mode (3+ Devices via BLE)")
-                                subtitle: qsTr("Auto-reconnect and take over when playing media on Linux even if 2 other devices hold the AirPods slots")
-                                MacSwitch {
-                                    checked: airPodsTrayApp.unlimitedDevicesMode
-                                    onToggled: airPodsTrayApp.unlimitedDevicesMode = checked
-                                }
-                            }
-
-                            MacSettingRow {
-                                title: qsTr("Auto-Disconnect Idle Slot (Optional)")
-                                subtitle: qsTr("Disconnect Classic BT 60s after another device takes audio to proactively free a slot (off by default to prevent reconnect loops)")
-                                MacSwitch {
-                                    checked: airPodsTrayApp.autoReleaseIdleSlot
-                                    onToggled: airPodsTrayApp.autoReleaseIdleSlot = checked
                                 }
                             }
 
