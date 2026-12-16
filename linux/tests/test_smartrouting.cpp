@@ -12,6 +12,7 @@
 #include "media/soundlevelmonitor.h"
 #include "logger.h"
 #include "smartroutingcontroller.h"
+#include "aacpsocket.h"
 
 Q_LOGGING_CATEGORY(librepods, "librepods")
 
@@ -346,6 +347,22 @@ static int testStateMachineFlows()
     conf.flush();
     CHECK(SmartRoutingController::isVendorIdSpoofed(conf.fileName()),
           "Active Apple DeviceID should be detected");
+
+    // Step 8: Direct L2CAP bdaddr parsing (little-endian byte order for Linux AF_BLUETOOTH)
+    {
+        uint8_t bdaddr[6] = {};
+        CHECK(AacpSocket::parseMacToBdaddr(QStringLiteral("68:3E:C0:A8:82:91"), bdaddr),
+              "Valid MAC should parse into bdaddr");
+        CHECK(bdaddr[0] == 0x91 && bdaddr[1] == 0x82 && bdaddr[2] == 0xA8 &&
+                  bdaddr[3] == 0xC0 && bdaddr[4] == 0x3E && bdaddr[5] == 0x68,
+              "bdaddr bytes should be reversed (little-endian)");
+        CHECK(AacpSocket::parseMacToBdaddr(QStringLiteral("aa:bb:cc:dd:ee:ff"), bdaddr),
+              "Lowercase MAC should parse");
+        CHECK(!AacpSocket::parseMacToBdaddr(QStringLiteral("68:3E:C0:A8:82"), bdaddr),
+              "Short MAC should be rejected");
+        CHECK(!AacpSocket::parseMacToBdaddr(QStringLiteral("ZZ:3E:C0:A8:82:91"), bdaddr),
+              "Invalid hex MAC should be rejected");
+    }
 
     return 0;
 }

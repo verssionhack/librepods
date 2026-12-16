@@ -63,15 +63,17 @@ QString BluetoothMonitor::getDeviceName(const QString &devicePath)
     return "Unknown";
 }
 
-bool BluetoothMonitor::checkAlreadyConnectedDevices()
+std::optional<BluetoothMonitor::ConnectedAirPodsInfo> BluetoothMonitor::findConnectedAirPods()
 {
+    if (!m_dbus.isConnected())
+        return std::nullopt;
+
     QDBusInterface objectManager("org.bluez", "/", "org.freedesktop.DBus.ObjectManager", m_dbus);
     QDBusMessage reply = objectManager.call("GetManagedObjects");
 
-    if (reply.type() == QDBusMessage::ErrorMessage)
+    if (reply.type() == QDBusMessage::ErrorMessage || reply.arguments().isEmpty())
     {
-        LOG_WARN("Failed to get managed objects: " << reply.errorMessage());
-        return false;
+        return std::nullopt;
     }
 
     QVariant firstArg = reply.arguments().constFirst();
@@ -79,42 +81,103 @@ bool BluetoothMonitor::checkAlreadyConnectedDevices()
     ManagedObjectList managedObjects;
     arg >> managedObjects;
 
-    bool deviceFound = false;
+    for (auto it = managedObjects.constBegin(); it != managedObjects.constEnd(); ++it)
+    {
+        const QMap<QString, QVariantMap> &interfaces = it.value();
+        if (!interfaces.contains("org.bluez.Device1"))
+            continue;
+
+        const QVariantMap &deviceProps = interfaces.value("org.bluez.Device1");
+        if (!deviceProps.contains("UUIDs") || !deviceProps.contains("Connected") ||
+            !deviceProps.contains("Address"))
+        {
+            continue;
+        }
+
+        const QStringList uuids = deviceProps["UUIDs"].toStringList();
+        if (!uuids.contains("74ec2172-0bad-4d01-8f77-997b2be0722a"))
+            continue;
+
+        if (deviceProps["Connected"].toBool())
+        {
+            ConnectedAirPodsInfo info;
+            info.macAddress = deviceProps["Address"].toString();
+            info.name = deviceProps.value("Name", QStringLiteral("AirPods")).toString();
+            info.servicesResolved = deviceProps.value("ServicesResolved", false).toBool();
+            return info;
+        }
+    }
+
+    return std::nullopt;
+}
+
+bool BluetoothMonitor::checkAlreadyConnectedDevices()
+{
+    if (auto info = findConnectedAirPods())
+    {
+        emit deviceConnected(info->macAddress, info->name);
+        LOG_DEBUG("Found already connected AirPods: " << info->macAddress << " Name: " << info->name);
+        return true;
+    }
+    return false;
+}
+
+QString BluetoothMonitor::findDevicePathByMac(const QString &macAddress)
+{
+    if (!m_dbus.isConnected() || macAddress.isEmpty())
+        return QString();
+
+    QDBusInterface objectManager("org.bluez", "/", "org.freedesktop.DBus.ObjectManager", m_dbus);
+    QDBusMessage reply = objectManager.call("GetManagedObjects");
+    if (reply.type() == QDBusMessage::ErrorMessage || reply.arguments().isEmpty())
+        return QString();
+
+    QVariant firstArg = reply.arguments().constFirst();
+    QDBusArgument arg = firstArg.value<QDBusArgument>();
+    ManagedObjectList managedObjects;
+    arg >> managedObjects;
 
     for (auto it = managedObjects.constBegin(); it != managedObjects.constEnd(); ++it)
     {
-        const QDBusObjectPath &objPath = it.key();
         const QMap<QString, QVariantMap> &interfaces = it.value();
+        if (!interfaces.contains("org.bluez.Device1"))
+            continue;
 
-        if (interfaces.contains("org.bluez.Device1"))
+        const QVariantMap &deviceProps = interfaces.value("org.bluez.Device1");
+        if (deviceProps.value("Address").toString().compare(macAddress, Qt::CaseInsensitive) == 0)
         {
-            const QVariantMap &deviceProps = interfaces.value("org.bluez.Device1");
-
-            // Check if the device has the necessary properties
-            if (!deviceProps.contains("UUIDs") || !deviceProps.contains("Connected") ||
-                !deviceProps.contains("Address") || !deviceProps.contains("Name"))
-            {
-                continue;
-            }
-
-            QStringList uuids = deviceProps["UUIDs"].toStringList();
-            bool isAirPods = uuids.contains("74ec2172-0bad-4d01-8f77-997b2be0722a");
-
-            if (isAirPods)
-            {
-                bool connected = deviceProps["Connected"].toBool();
-                if (connected)
-                {
-                    QString macAddress = deviceProps["Address"].toString();
-                    QString deviceName = deviceProps["Name"].toString();
-                    emit deviceConnected(macAddress, deviceName);
-                    LOG_DEBUG("Found already connected AirPods: " << macAddress << " Name: " << deviceName);
-                    deviceFound = true;
-                }
-            }
+            return it.key().path();
         }
     }
-    return deviceFound;
+
+    return QString();
+}
+
+bool BluetoothMonitor::isDeviceConnected(const QString &macAddress)
+{
+    const QString path = findDevicePathByMac(macAddress);
+    if (path.isEmpty())
+        return false;
+
+    QDBusInterface props("org.bluez", path, "org.freedesktop.DBus.Properties", m_dbus);
+    QDBusReply<QVariant> connectedReply = props.call("Get", "org.bluez.Device1", "Connected");
+    return connectedReply.isValid() && connectedReply.value().toBool();
+}
+
+bool BluetoothMonitor::connectDeviceAsync(const QString &macAddress)
+{
+    const QString path = findDevicePathByMac(macAddress);
+    if (path.isEmpty())
+        return false;
+
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QStringLiteral("org.bluez"),
+        path,
+        QStringLiteral("org.bluez.Device1"),
+        QStringLiteral("Connect"));
+    m_dbus.asyncCall(msg);
+    LOG_INFO("Requested asynchronous BlueZ Device1.Connect for " << macAddress << " (" << path << ")");
+    return true;
 }
 
 QString BluetoothMonitor::getDefaultAdapterAddress()
@@ -158,27 +221,32 @@ void BluetoothMonitor::onPropertiesChanged(const QString &interface, const QVari
         return;
     }
 
-    if (changedProps.contains("Connected"))
+    const bool hasConnected = changedProps.contains("Connected");
+    const bool servicesJustResolved = changedProps.contains("ServicesResolved") &&
+                                      changedProps["ServicesResolved"].toBool();
+    if (!hasConnected && !servicesJustResolved)
     {
-        bool connected = changedProps["Connected"].toBool();
-        QString path = QDBusContext::message().path();
+        return;
+    }
 
-        if (!isAirPodsDevice(path))
-        {
-            return;
-        }
+    QString path = QDBusContext::message().path();
+    if (!isAirPodsDevice(path))
+    {
+        return;
+    }
 
-        QDBusInterface deviceInterface("org.bluez", path, "org.freedesktop.DBus.Properties", m_dbus);
+    QDBusInterface deviceInterface("org.bluez", path, "org.freedesktop.DBus.Properties", m_dbus);
+    QDBusReply<QVariant> addrReply = deviceInterface.call("Get", "org.bluez.Device1", "Address");
+    if (!addrReply.isValid())
+    {
+        return;
+    }
+    const QString macAddress = addrReply.value().toString();
+    const QString deviceName = getDeviceName(path);
 
-        // Get the device address
-        QDBusReply<QVariant> addrReply = deviceInterface.call("Get", "org.bluez.Device1", "Address");
-        if (!addrReply.isValid())
-        {
-            return;
-        }
-        QString macAddress = addrReply.value().toString();
-        QString deviceName = getDeviceName(path);
-
+    if (hasConnected)
+    {
+        const bool connected = changedProps["Connected"].toBool();
         if (connected)
         {
             emit deviceConnected(macAddress, deviceName);
@@ -188,6 +256,15 @@ void BluetoothMonitor::onPropertiesChanged(const QString &interface, const QVari
         {
             emit deviceDisconnected(macAddress, deviceName);
             LOG_DEBUG("AirPods device disconnected:" << macAddress << " Name:" << deviceName);
+        }
+    }
+    else if (servicesJustResolved)
+    {
+        QDBusReply<QVariant> connectedReply = deviceInterface.call("Get", "org.bluez.Device1", "Connected");
+        if (connectedReply.isValid() && connectedReply.value().toBool())
+        {
+            LOG_DEBUG("AirPods ServicesResolved=true while connected:" << macAddress << " Name:" << deviceName);
+            emit deviceConnected(macAddress, deviceName);
         }
     }
 }

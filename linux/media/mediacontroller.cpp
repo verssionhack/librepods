@@ -224,15 +224,11 @@ void MediaController::activateA2dpProfile(bool forceReset) {
   }
 
   if (!isA2dpProfileAvailable()) {
-    LOG_WARN("A2DP profile not available, attempting to restart WirePlumber");
-    if (restartWirePlumber()) {
-      m_deviceOutputName = getAudioDeviceName();
-      if (!isA2dpProfileAvailable()) {
-        LOG_ERROR("A2DP profile still not available after WirePlumber restart");
-        return;
-      }
-    } else {
-      LOG_ERROR("Could not restart WirePlumber, A2DP profile unavailable");
+    // Refresh card name in case BlueZ recreated the card after reconnect/handoff.
+    m_deviceOutputName = getAudioDeviceName();
+    m_cachedA2dpProfile.clear();
+    if (m_deviceOutputName.isEmpty() || !isA2dpProfileAvailable()) {
+      LOG_WARN("A2DP profile not yet available for AirPods; skipping WirePlumber restart so BlueZ handoff is not disrupted");
       return;
     }
   }

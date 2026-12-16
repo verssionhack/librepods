@@ -48,6 +48,8 @@ qt_add_executable(librepods
     systemsleepmonitor.hpp
     smartroutingcontroller.cpp
     smartroutingcontroller.h
+    aacpsocket.cpp
+    aacpsocket.h
 )
 
 qt_add_qml_module(librepods
@@ -134,6 +136,8 @@ if(BUILD_TESTING)
         ble/bleutils.h
         media/soundlevelmonitor.cpp
         media/soundlevelmonitor.h
+        aacpsocket.cpp
+        aacpsocket.h
         airpods_packets.h
         logger.h
     )
